@@ -87,6 +87,7 @@ jobs:
       TAG: ${{ inputs.tag }}
       PATTERN: ${{ inputs.pattern }}
       GNUPGHOME: /tmp/gnupg
+      SSH_DIR: /tmp/ssh
       WORK: /tmp/repo
 
     steps:
@@ -124,12 +125,13 @@ jobs:
           SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
         run: |
           set -euo pipefail
-          mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
-          chmod 600 ~/.ssh/id_deploy
-          ssh-keyscan -H "$SFTP_SERVER" >> ~/.ssh/known_hosts 2>/dev/null
-          printf 'Host %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' \
-            "$SFTP_SERVER" > ~/.ssh/config
+          # ssh in a container reads the passwd home (/root), not $HOME, so
+          # keep everything in one folder and name it on every call.
+          mkdir -p "$SSH_DIR" && chmod 700 "$SSH_DIR"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$SSH_DIR/id_deploy"
+          chmod 600 "$SSH_DIR/id_deploy"
+          ssh-keyscan -H "$SFTP_SERVER" > "$SSH_DIR/known_hosts" 2>/dev/null
+          echo "RSYNC_RSH=ssh -i $SSH_DIR/id_deploy -o IdentitiesOnly=yes -o UserKnownHostsFile=$SSH_DIR/known_hosts -o StrictHostKeyChecking=yes" >> "$GITHUB_ENV"
 
       - name: Pull the repository
         env:
@@ -194,4 +196,4 @@ jobs:
 
       - name: Remove the signing material
         if: always()
-        run: rm -rf "$GNUPGHOME" ~/.ssh/id_deploy
+        run: rm -rf "$GNUPGHOME" "$SSH_DIR"
