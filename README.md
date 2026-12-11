@@ -47,6 +47,7 @@ and repository-variable overrides.
 - [Release Muddy Inject Mupdate](docs/Release-Muddy-Inject-Mupdate.md) — legacy Mudlet + Mupdate alias
 - [Release Docusaurus](docs/Release-Docusaurus.md) — build a Docusaurus site, deploy via rsync/SSH
 - [Release Starlight](docs/Release-Starlight.md) — build a Starlight site, deploy via rsync/SSH
+- [Publish RPM](docs/Publish-Rpm.md) — add a release's `.rpm` files to a signed, self-hosted dnf repo
 
 ## License
 
