@@ -30,6 +30,10 @@
 #   SFTP_TARGET_DIR   The repository's directory on the server (the web root
 #                     of the dnf repository, holding repodata/).
 #
+# SECRETS (optional):
+#   SSH_KNOWN_HOSTS   The server's known_hosts line(s). Without it the host key
+#                     is taken from ssh-keyscan on each run, unchecked.
+#
 # EXAMPLE USAGE:
 #   jobs:
 #     publish-rpm:
@@ -74,6 +78,8 @@ on:
         required: true
       SFTP_TARGET_DIR:
         required: true
+      SSH_KNOWN_HOSTS:
+        required: false
 
 jobs:
   PublishRpm:
@@ -122,6 +128,7 @@ jobs:
       - name: Set up SSH
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
           SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
         run: |
           set -euo pipefail
@@ -130,7 +137,12 @@ jobs:
           mkdir -p "$SSH_DIR" && chmod 700 "$SSH_DIR"
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$SSH_DIR/id_deploy"
           chmod 600 "$SSH_DIR/id_deploy"
-          ssh-keyscan -H "$SFTP_SERVER" > "$SSH_DIR/known_hosts" 2>/dev/null
+          if [[ -n "$SSH_KNOWN_HOSTS" ]]; then
+            printf '%s\n' "$SSH_KNOWN_HOSTS" > "$SSH_DIR/known_hosts"
+          else
+            echo "::warning::SSH_KNOWN_HOSTS is not set; trusting the host key ssh-keyscan returns."
+            ssh-keyscan -H "$SFTP_SERVER" > "$SSH_DIR/known_hosts" 2>/dev/null
+          fi
           echo "RSYNC_RSH=ssh -i $SSH_DIR/id_deploy -o IdentitiesOnly=yes -o UserKnownHostsFile=$SSH_DIR/known_hosts -o StrictHostKeyChecking=yes" >> "$GITHUB_ENV"
 
       # The server holds the only copy, and the upload below uses --delete:
@@ -208,6 +220,11 @@ jobs:
             --detach-sign --armor "$WORK/repodata/repomd.xml"
           echo "Indexed $(find "$WORK" -name '*.rpm' | wc -l) packages"
 
+      # Ordered so clients never see a half-updated repository: packages and
+      # data files first (new names, nothing deleted), then repomd.xml with
+      # its signature swapped in together (--delay-updates moves both into
+      # place at the end), and only then the --delete pass for superseded
+      # files. An interrupted upload leaves the previous metadata in force.
       - name: Upload
         env:
           SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
@@ -216,14 +233,16 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          # The whole tree was pulled, so --delete only removes superseded
-          # repodata files.
-          flags=(-a --delete --itemize-changes)
+          DEST="$SFTP_USERNAME@$SFTP_SERVER:${SFTP_TARGET_DIR%/}/"
+          flags=(-a --itemize-changes)
           if [[ "$DRY_RUN" == "true" ]]; then
             flags+=(--dry-run)
             echo "Dry run: the upload would make these changes"
           fi
-          rsync "${flags[@]}" "$WORK/" "$SFTP_USERNAME@$SFTP_SERVER:${SFTP_TARGET_DIR%/}/"
+          rsync "${flags[@]}" --exclude 'repodata/repomd.xml*' "$WORK/" "$DEST"
+          rsync "${flags[@]}" --delay-updates \
+            "$WORK/repodata/repomd.xml" "$WORK/repodata/repomd.xml.asc" "${DEST}repodata/"
+          rsync "${flags[@]}" --delete "$WORK/" "$DEST"
 
       - name: Unlock the repository
         if: always() && env.LOCKED == '1'

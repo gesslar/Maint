@@ -13,8 +13,10 @@ or by hand to publish an existing release.
    `rpmsign`. Packages already published are skipped, so re-running for a release only rebuilds
    the metadata.
 4. Rebuilds `repodata/` with `createrepo_c` and signs `repomd.xml` (`repomd.xml.asc`).
-5. `rsync -a --delete`s the tree back. Other files in the repository's directory (an index page,
-   `public.key`, an installer script) are pulled and pushed back untouched.
+5. Uploads in an order clients never see half-done: packages and data files first, then
+   `repomd.xml` and its signature together, then a `--delete` pass for superseded files. Other
+   files in the repository's directory (an index page, `public.key`, an installer script) are
+   pulled and pushed back untouched.
 
 Steps 2 to 5 run under a lock on the server (a `<target>.publish-lock` directory beside the
 repository), so two publishes to the same repository, from any repositories, take turns instead
@@ -79,3 +81,4 @@ automatically.
 | `SFTP_SERVER` | ✅ | Hostname of the server. |
 | `SFTP_USERNAME` | ✅ | SSH username. |
 | `SFTP_TARGET_DIR` | ✅ | The repository's directory on the server (relative to the login's home, or absolute). |
+| `SSH_KNOWN_HOSTS` | | The server's `known_hosts` line(s). Without it the host key comes from `ssh-keyscan` on each run, unchecked (a warning says so). |
