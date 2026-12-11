@@ -1,0 +1,197 @@
+# Publish RPM - Reusable Workflow
+#
+# Adds the .rpm files attached to one of the calling repository's GitHub
+# Releases to a signed, self-hosted dnf repository served over HTTPS, and
+# uploads the result over rsync/SSH. The repository on the server is the only
+# copy: each run pulls it, adds the new packages, signs them, rebuilds the
+# metadata, signs that, and pushes it back. Files outside the packages and
+# repodata/ (an index page, the public key, an installer script) travel along
+# untouched.
+#
+# A package whose file name is already in the repository is skipped, so
+# re-running for the same release only rebuilds and re-signs the metadata.
+#
+# INPUTS:
+#   tag (string, required)
+#     Release tag in the calling repository whose .rpm assets to publish.
+#
+#   pattern (string, default: "*.rpm")
+#     Glob of the release assets to publish.
+#
+#   dry_run (boolean, default: false)
+#     Do everything except the upload; print what the upload would change.
+#
+# SECRETS (required):
+#   GPG_PRIVATE_KEY   Armored private key that signs the packages and repodata.
+#   GPG_PASSPHRASE    Its passphrase.
+#   SSH_PRIVATE_KEY   Private key for the server.
+#   SFTP_SERVER       Hostname of the server.
+#   SFTP_USERNAME     SSH username on the server.
+#   SFTP_TARGET_DIR   The repository's directory on the server (the web root
+#                     of the dnf repository, holding repodata/).
+#
+# EXAMPLE USAGE:
+#   jobs:
+#     publish-rpm:
+#       uses: gesslar/Maint/.github/workflows/PublishRpm.yaml@main
+#       with:
+#         tag: v1.2.3
+#       secrets:
+#         GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+#         GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+#         SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+#         SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
+#         SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
+#         SFTP_TARGET_DIR: ${{ secrets.RPM_REPO }}
+
+name: Publish RPM (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag whose .rpm assets to publish"
+        type: string
+        required: true
+      pattern:
+        description: "Glob of the release assets to publish"
+        type: string
+        default: "*.rpm"
+      dry_run:
+        description: "Do everything except the upload"
+        type: boolean
+        default: false
+    secrets:
+      GPG_PRIVATE_KEY:
+        required: true
+      GPG_PASSPHRASE:
+        required: true
+      SSH_PRIVATE_KEY:
+        required: true
+      SFTP_SERVER:
+        required: true
+      SFTP_USERNAME:
+        required: true
+      SFTP_TARGET_DIR:
+        required: true
+
+jobs:
+  PublishRpm:
+    runs-on: ubuntu-latest
+    # Fedora, for createrepo_c and rpmsign.
+    container: fedora:latest
+    permissions:
+      contents: read
+
+    env:
+      TAG: ${{ inputs.tag }}
+      PATTERN: ${{ inputs.pattern }}
+      GNUPGHOME: /tmp/gnupg
+      WORK: /tmp/repo
+
+    steps:
+      - name: Install tools
+        run: dnf install -y -q createrepo_c rpm-sign gnupg2 rsync openssh-clients gh
+
+      - name: Download the release's packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/incoming
+          gh release download "$TAG" --repo "${{ github.repository }}" \
+            --pattern "$PATTERN" --dir /tmp/incoming
+          ls -l /tmp/incoming
+
+      - name: Import the signing key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GNUPGHOME" && chmod 700 "$GNUPGHOME"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --quiet --import
+          # Read by rpmsign and gpg below instead of a command-line argument.
+          printf '%s' "$GPG_PASSPHRASE" > "$GNUPGHOME/passphrase"
+          chmod 600 "$GNUPGHOME/passphrase"
+          KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')
+          echo "GPG_KEY=$KEY" >> "$GITHUB_ENV"
+          echo "Signing with $KEY"
+
+      - name: Set up SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -H "$SFTP_SERVER" >> ~/.ssh/known_hosts 2>/dev/null
+          printf 'Host %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' \
+            "$SFTP_SERVER" > ~/.ssh/config
+
+      - name: Pull the repository
+        env:
+          SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
+          SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
+          SFTP_TARGET_DIR: ${{ secrets.SFTP_TARGET_DIR }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$WORK"
+          rsync -a "$SFTP_USERNAME@$SFTP_SERVER:${SFTP_TARGET_DIR%/}/" "$WORK/"
+          echo "Pulled $(find "$WORK" -name '*.rpm' | wc -l) packages"
+
+      - name: Add and sign the new packages
+        run: |
+          set -euo pipefail
+          added=0
+          for pkg in /tmp/incoming/*.rpm; do
+            name=$(basename "$pkg")
+            arch=$(rpm -qp --qf '%{ARCH}' "$pkg" 2>/dev/null)
+            dest="$WORK/$arch/$name"
+            if [[ -e "$dest" ]]; then
+              echo "Already published, skipping: $arch/$name"
+              continue
+            fi
+            mkdir -p "$WORK/$arch"
+            cp "$pkg" "$dest"
+            rpmsign --addsign "$dest" \
+              --define "_gpg_name $GPG_KEY" \
+              --define "_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback --passphrase-file $GNUPGHOME/passphrase"
+            echo "Added: $arch/$name"
+            added=$((added + 1))
+          done
+          echo "Added $added package(s)"
+
+      - name: Rebuild and sign the metadata
+        run: |
+          set -euo pipefail
+          rm -rf "$WORK/repodata"
+          createrepo_c --quiet "$WORK"
+          gpg --batch --yes --quiet \
+            --pinentry-mode loopback --passphrase-file "$GNUPGHOME/passphrase" \
+            --local-user "$GPG_KEY" \
+            --detach-sign --armor "$WORK/repodata/repomd.xml"
+          echo "Indexed $(find "$WORK" -name '*.rpm' | wc -l) packages"
+
+      - name: Upload
+        env:
+          SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
+          SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
+          SFTP_TARGET_DIR: ${{ secrets.SFTP_TARGET_DIR }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          # The whole tree was pulled, so --delete only removes superseded
+          # repodata files.
+          flags=(-a --delete --itemize-changes)
+          if [[ "$DRY_RUN" == "true" ]]; then
+            flags+=(--dry-run)
+            echo "Dry run: the upload would make these changes"
+          fi
+          rsync "${flags[@]}" "$WORK/" "$SFTP_USERNAME@$SFTP_SERVER:${SFTP_TARGET_DIR%/}/"
+
+      - name: Remove the signing material
+        if: always()
+        run: rm -rf "$GNUPGHOME" ~/.ssh/id_deploy
