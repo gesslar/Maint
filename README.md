@@ -48,6 +48,7 @@ and repository-variable overrides.
 - [Release Docusaurus](docs/Release-Docusaurus.md) — build a Docusaurus site, deploy via rsync/SSH
 - [Release Starlight](docs/Release-Starlight.md) — build a Starlight site, deploy via rsync/SSH
 - [Publish RPM](docs/Publish-Rpm.md) — add a release's `.rpm` files to a signed, self-hosted dnf repo
+- [Publish Flatpak](docs/Publish-Flatpak.md) — add a release's `.flatpak` bundles to a signed, self-hosted Flatpak repo
 
 ## Signing key
 
