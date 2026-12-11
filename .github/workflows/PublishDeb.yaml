@@ -351,7 +351,9 @@ jobs:
           /tmp/keep-lock
           cd "$WORK"
           dist="dists/$CODENAME"
-          rm -rf "$dist"
+          # Rebuild only this component; others under the same codename keep
+          # their indexes and stay listed in Release.
+          rm -rf "$dist/$COMPONENT" "$dist/Release" "$dist/InRelease" "$dist/Release.gpg"
           for arch in $ARCHES; do
             d="$dist/$COMPONENT/binary-$arch"
             mkdir -p "$d"
@@ -364,13 +366,16 @@ jobs:
               "Component: $COMPONENT" "Architecture: $arch" > "$d/Release"
             echo "$arch: $(grep -c '^Package:' "$d/Packages" || true) package(s)"
           done
+          components=$(find "$dist" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tr '\n' ' ')
+          components=${components% }
+          echo "Components: $components"
           apt-ftparchive \
             -o APT::FTPArchive::Release::Origin="$ORIGIN" \
             -o APT::FTPArchive::Release::Label="$LABEL" \
             -o APT::FTPArchive::Release::Suite="$SUITE" \
             -o APT::FTPArchive::Release::Codename="$CODENAME" \
             -o APT::FTPArchive::Release::Architectures="$ARCHES" \
-            -o APT::FTPArchive::Release::Components="$COMPONENT" \
+            -o APT::FTPArchive::Release::Components="$components" \
             -o APT::FTPArchive::Release::Description="$DESCRIPTION" \
             release "$dist" > /tmp/Release
           mv /tmp/Release "$dist/Release"
