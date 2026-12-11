@@ -75,7 +75,7 @@ automatically.
 | `pattern` | `*.rpm` | Glob of the release assets to publish. |
 | `dry_run` | `false` | Do everything except the upload; print what it would change. |
 | `public_key` | `keys/gesslar.dev.asc` | Path in gesslar/Maint of the public key the signing key must match. |
-| `lock_dir` | `<target>.publish-lock` | Where on the server to hold the publish lock. |
+| `lock_dir` | `<target>.publish-lock` | Where on the server to hold the publish lock: a dedicated path the workflow creates and deletes, not an existing folder. Only a folder holding the workflow's `owner` file is ever removed. |
 
 ## Secrets
 

@@ -25,8 +25,10 @@
 #     Path in gesslar/Maint of the public key the signing key must match.
 #
 #   lock_dir (string, default: "<SFTP_TARGET_DIR>.publish-lock")
-#     Where on the server to hold the publish lock. The default sits beside
-#     the repository, so the login needs write access to its parent.
+#     Where on the server to hold the publish lock: a dedicated path that the
+#     workflow creates and deletes, never an existing folder. The default sits
+#     beside the repository, so the login needs write access to its parent.
+#     Only a folder holding this workflow's owner file is ever removed.
 #
 # SECRETS (required):
 #   GPG_PRIVATE_KEY   Armored private key that signs the packages and repodata.
@@ -202,7 +204,7 @@ jobs:
           # Deciding from the parent's permissions, not from whether the lock
           # still exists, keeps a lock released mid-check from looking fatal.
           try_lock="mkdir '$LOCK' 2>/dev/null && { echo '$OWNER' > '$LOCK/owner'; exit 0; }
-                    [ -w \"\$(dirname '$LOCK')\" ] || exit 2
+                    p=\"\$(dirname '$LOCK')\"; [ -w \"\$p\" ] && [ -x \"\$p\" ] || exit 2
                     exit 1"
           for attempt in $(seq 1 90); do
             rc=0
@@ -213,11 +215,11 @@ jobs:
               exit 0
             fi
             if [[ $rc -eq 2 ]]; then
-              echo "::error::Cannot create the lock $LOCK on the server. The login needs write access to its parent; or set lock_dir."
+              echo "::error::Cannot create the lock $LOCK on the server. The login needs write and search access to its parent; or set lock_dir."
               exit 1
             fi
             $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" \
-              "[ -n \"\$(find '$LOCK' -maxdepth 0 -mmin +30 2>/dev/null)\" ] && rm -rf '$LOCK'" || true
+              "[ -f '$LOCK/owner' ] && [ -n \"\$(find '$LOCK' -maxdepth 0 -mmin +30 2>/dev/null)\" ] && rm -rf '$LOCK'" || true
             echo "Locked by $($RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" "cat '$LOCK/owner' 2>/dev/null" || true); waiting ($attempt)"
             sleep 20
           done
