@@ -223,6 +223,7 @@ jobs:
         if: ${{ needs.ConfigureWorkflow.outputs.quality_check != '' }}
         uses: lewagon/wait-on-check-action@v1.9.1
         with:
+          bundler-cache: "false"
           ref: ${{ github.ref }}
           check-name: ${{ needs.ConfigureWorkflow.outputs.quality_check }}
           repo-token: ${{ secrets.GITHUB_TOKEN }}
