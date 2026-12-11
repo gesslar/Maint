@@ -89,6 +89,7 @@ automatically.
 | `lock_dir` | `<target>.publish-lock` | Where on the server to hold the publish lock: a dedicated path the workflow creates and deletes, not an existing folder. A stale folder is removed only if it holds the workflow's `owner` file or is empty. |
 
 ## Secrets
+
 | Secret | Required | Description |
 | --- | --- | --- |
 | `GPG_PRIVATE_KEY` | ✅ | Armored private key that signs `Release`. |
