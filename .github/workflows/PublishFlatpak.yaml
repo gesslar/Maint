@@ -1,0 +1,382 @@
+# Publish Flatpak - Reusable Workflow
+#
+# Adds the .flatpak bundles attached to one of the calling repository's GitHub
+# Releases to a signed, self-hosted Flatpak (OSTree) repository served over
+# HTTPS, and uploads the result over rsync/SSH. The repository on the server is
+# the only copy: each run pulls it, imports the new bundles as signed commits,
+# rebuilds the signed summary and AppStream data, writes the .flatpakrepo and
+# one .flatpakref per app, and pushes it back. Other files in the directory
+# (an index page, .htaccess) travel along untouched.
+#
+# A bundle whose commit is already what its ref points at is skipped, so
+# re-running for the same release only rebuilds and re-signs the summary.
+#
+# Layout on the server, under SFTP_TARGET_DIR:
+#   repo/                     the OSTree repository (Url= in the files below)
+#   <remote_name>.flatpakrepo adds the remote
+#   <app-id>.flatpakref       installs one app and adds the remote
+#   public.key                the armored signing key
+#
+# INPUTS:
+#   tag (string, required)
+#     Release tag in the calling repository whose .flatpak assets to publish.
+#
+#   site_url (string, required)
+#     Public URL of SFTP_TARGET_DIR, e.g. https://fp.example.dev
+#
+#   pattern (string, default: "*.flatpak")
+#     Glob of the release assets to publish.
+#
+#   remote_name (string, default: "gesslar")
+#     Name users' Flatpak gives the remote, and the .flatpakrepo's file name.
+#
+#   title (string, default: remote_name)
+#     The remote's title, shown by software centres.
+#
+#   runtime_repo (string, default: Flathub)
+#     Where clients get the runtimes the apps need (RuntimeRepo= in each
+#     .flatpakref).
+#
+#   dry_run (boolean, default: false)
+#     Do everything except the upload; print what the upload would change.
+#
+#   public_key (string, default: "keys/gesslar.dev.asc")
+#     Path in gesslar/Maint of the public key the signing key must match.
+#
+#   lock_dir (string, default: "<SFTP_TARGET_DIR>.publish-lock")
+#     Where on the server to hold the publish lock: a dedicated path that the
+#     workflow creates and deletes, never an existing folder. The default sits
+#     beside the repository, so the login needs write access to its parent.
+#     A stale folder is removed only if it holds this workflow's owner file,
+#     or is empty (a lock abandoned before its owner file was written).
+#
+# SECRETS (required):
+#   GPG_PRIVATE_KEY   Armored private key that signs the commits and summary.
+#   GPG_PASSPHRASE    Its passphrase.
+#   SSH_PRIVATE_KEY   Private key for the server.
+#   SFTP_SERVER       Hostname of the server.
+#   SFTP_USERNAME     SSH username on the server.
+#   SFTP_TARGET_DIR   The site's directory on the server (holding repo/).
+#
+# SECRETS (optional):
+#   SSH_KNOWN_HOSTS   The server's known_hosts line(s). Without it the host key
+#                     is taken from ssh-keyscan on each run, unchecked.
+#
+# EXAMPLE USAGE:
+#   jobs:
+#     publish-flatpak:
+#       uses: gesslar/Maint/.github/workflows/PublishFlatpak.yaml@main
+#       with:
+#         tag: v1.2.3
+#         site_url: https://fp.example.dev
+#       secrets:
+#         GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+#         GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+#         SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+#         SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
+#         SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
+#         SFTP_TARGET_DIR: ${{ secrets.FP_REPO }}
+
+name: Publish Flatpak (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag whose .flatpak assets to publish"
+        type: string
+        required: true
+      site_url:
+        description: "Public URL of SFTP_TARGET_DIR"
+        type: string
+        required: true
+      pattern:
+        description: "Glob of the release assets to publish"
+        type: string
+        default: "*.flatpak"
+      remote_name:
+        description: "Remote name users' Flatpak gives the repository"
+        type: string
+        default: "gesslar"
+      title:
+        description: "The remote's title (default: remote_name)"
+        type: string
+        default: ""
+      runtime_repo:
+        description: "Where clients get the runtimes the apps need"
+        type: string
+        default: "https://dl.flathub.org/repo/flathub.flatpakrepo"
+      dry_run:
+        description: "Do everything except the upload"
+        type: boolean
+        default: false
+      public_key:
+        description: "Path in gesslar/Maint of the public key the signing key must match"
+        type: string
+        default: "keys/gesslar.dev.asc"
+      lock_dir:
+        description: "Lock directory on the server (default: <target>.publish-lock beside it)"
+        type: string
+        default: ""
+    secrets:
+      GPG_PRIVATE_KEY:
+        required: true
+      GPG_PASSPHRASE:
+        required: true
+      SSH_PRIVATE_KEY:
+        required: true
+      SFTP_SERVER:
+        required: true
+      SFTP_USERNAME:
+        required: true
+      SFTP_TARGET_DIR:
+        required: true
+      SSH_KNOWN_HOSTS:
+        required: false
+
+jobs:
+  PublishFlatpak:
+    runs-on: ubuntu-latest
+    # Fedora, for flatpak and ostree.
+    container: fedora:latest
+    permissions:
+      contents: read
+
+    env:
+      TAG: ${{ inputs.tag }}
+      PATTERN: ${{ inputs.pattern }}
+      GNUPGHOME: /tmp/gnupg
+      SSH_DIR: /tmp/ssh
+      WORK: /tmp/site
+
+    steps:
+      - name: Install tools
+        run: dnf install -y -q flatpak ostree gnupg2 rsync openssh-clients gh
+
+      - name: Download the release's bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/incoming
+          gh release download "$TAG" --repo "${{ github.repository }}" \
+            --pattern "$PATTERN" --dir /tmp/incoming
+          ls -l /tmp/incoming
+
+      # Flatpak signs through gpg-agent and can't be handed a passphrase, so
+      # sign one throwaway message in loopback mode: the agent then holds the
+      # passphrase (for two hours, not the default ten minutes) for the
+      # flatpak calls that follow.
+      - name: Import the signing key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GNUPGHOME" && chmod 700 "$GNUPGHOME"
+          printf 'default-cache-ttl 7200\nmax-cache-ttl 7200\n' > "$GNUPGHOME/gpg-agent.conf"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --quiet --import
+          printf '%s' "$GPG_PASSPHRASE" > "$GNUPGHOME/passphrase"
+          chmod 600 "$GNUPGHOME/passphrase"
+          KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')
+          echo unlock | gpg --batch --yes --quiet --pinentry-mode loopback \
+            --passphrase-file "$GNUPGHOME/passphrase" --local-user "$KEY" \
+            --sign --output /dev/null
+          echo "GPG_KEY=$KEY" >> "$GITHUB_ENV"
+          echo "Signing with $KEY"
+
+      # Second path: the signing key must be the one published in Maint's
+      # keys/ (fetched from the same Maint commit this workflow runs from), so
+      # a wrong or swapped GPG_PRIVATE_KEY secret fails here instead of
+      # publishing packages nobody's installed key will accept.
+      - name: Check the key against Maint's published key
+        env:
+          MAINT_SHA: ${{ job.workflow_sha }}
+          PUBLIC_KEY_FILE: ${{ inputs.public_key }}
+        run: |
+          set -euo pipefail
+          URL="https://raw.githubusercontent.com/gesslar/Maint/$MAINT_SHA/$PUBLIC_KEY_FILE"
+          curl -fsSL "$URL" -o /tmp/published.asc
+          WANT=$(gpg --with-colons --import-options show-only --import /tmp/published.asc 2>/dev/null \
+            | awk -F: '/^fpr:/ {print $10; exit}' || true)
+          if [[ -z "$WANT" || "$WANT" != "$GPG_KEY" ]]; then
+            echo "::error::The signing key ($GPG_KEY) is not the key published at $URL (${WANT:-none})."
+            exit 1
+          fi
+          echo "Matches $PUBLIC_KEY_FILE in gesslar/Maint@${MAINT_SHA:0:7}"
+
+      - name: Set up SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
+        run: |
+          set -euo pipefail
+          # ssh in a container reads the passwd home (/root), not $HOME, so
+          # keep everything in one folder and name it on every call.
+          mkdir -p "$SSH_DIR" && chmod 700 "$SSH_DIR"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$SSH_DIR/id_deploy"
+          chmod 600 "$SSH_DIR/id_deploy"
+          if [[ -n "$SSH_KNOWN_HOSTS" ]]; then
+            printf '%s\n' "$SSH_KNOWN_HOSTS" > "$SSH_DIR/known_hosts"
+          else
+            echo "::warning::SSH_KNOWN_HOSTS is not set; trusting the host key ssh-keyscan returns."
+            ssh-keyscan -H "$SFTP_SERVER" > "$SSH_DIR/known_hosts" 2>/dev/null
+          fi
+          echo "RSYNC_RSH=ssh -i $SSH_DIR/id_deploy -o IdentitiesOnly=yes -o UserKnownHostsFile=$SSH_DIR/known_hosts -o StrictHostKeyChecking=yes" >> "$GITHUB_ENV"
+
+      # The server holds the only copy, and the upload below uses --delete:
+      # two publishes to the same repository overlapping (from any calling
+      # repository) would each push a snapshot missing the other's apps.
+      # So hold a lock on the server from the pull to the upload. mkdir is
+      # atomic; the lock sits beside the repository, outside what is synced
+      # and served. A lock older than 30 minutes is a crashed run's: taken over.
+      - name: Lock the repository
+        env:
+          SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
+          SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
+          SFTP_TARGET_DIR: ${{ secrets.SFTP_TARGET_DIR }}
+          OWNER: ${{ github.repository }} run ${{ github.run_id }}
+          LOCK_DIR: ${{ inputs.lock_dir }}
+        run: |
+          set -euo pipefail
+          LOCK="${LOCK_DIR:-${SFTP_TARGET_DIR%/}.publish-lock}"
+          echo "LOCK=$LOCK" >> "$GITHUB_ENV"
+          # One remote call decides: 0 = locked; 2 = the lock can't be created
+          # at all (parent not writable); anything else = held by another run.
+          # Deciding from the parent's permissions, not from whether the lock
+          # still exists, keeps a lock released mid-check from looking fatal.
+          try_lock="mkdir '$LOCK' 2>/dev/null && { echo '$OWNER' > '$LOCK/owner'; exit 0; }
+                    p=\"\$(dirname '$LOCK')\"; [ -w \"\$p\" ] && [ -x \"\$p\" ] || exit 2
+                    exit 1"
+          for attempt in $(seq 1 90); do
+            rc=0
+            $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" "$try_lock" || rc=$?
+            if [[ $rc -eq 0 ]]; then
+              echo "LOCKED=1" >> "$GITHUB_ENV"
+              echo "Locked"
+              exit 0
+            fi
+            if [[ $rc -eq 2 ]]; then
+              echo "::error::Cannot create the lock $LOCK on the server. The login needs write and search access to its parent; or set lock_dir."
+              exit 1
+            fi
+            $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" \
+              "[ -n \"\$(find '$LOCK' -maxdepth 0 -mmin +30 2>/dev/null)\" ] || exit 0
+               if [ -f '$LOCK/owner' ]; then rm -rf '$LOCK'; else rmdir '$LOCK' 2>/dev/null; fi" || true
+            echo "Locked by $($RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" "cat '$LOCK/owner' 2>/dev/null" || true); waiting ($attempt)"
+            sleep 20
+          done
+          echo "::error::Could not lock the repository within 30 minutes."
+          exit 1
+
+      - name: Pull the repository
+        env:
+          SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
+          SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
+          SFTP_TARGET_DIR: ${{ secrets.SFTP_TARGET_DIR }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$WORK"
+          rsync -a "$SFTP_USERNAME@$SFTP_SERVER:${SFTP_TARGET_DIR%/}/" "$WORK/"
+          if [[ ! -d "$WORK/repo/objects" ]]; then
+            ostree init --mode=archive --repo="$WORK/repo"
+            echo "No repository yet: created one"
+          fi
+          echo "Pulled $(ostree refs --repo="$WORK/repo" | grep -c '^app/' || true) app ref(s)"
+
+      # Each bundle is first imported into a scratch repository to read its
+      # ref and commit; one already published at that commit is skipped.
+      - name: Import and sign the new bundles
+        run: |
+          set -euo pipefail
+          added=0
+          for bundle in /tmp/incoming/*.flatpak; do
+            scratch=$(mktemp -d)
+            ostree init --mode=archive --repo="$scratch"
+            flatpak build-import-bundle --no-update-summary "$scratch" "$bundle" >/dev/null
+            ref=$(ostree refs --repo="$scratch" | grep '^app/' | head -n1)
+            commit=$(ostree rev-parse --repo="$scratch" "$ref")
+            current=$(ostree rev-parse --repo="$WORK/repo" "$ref" 2>/dev/null || true)
+            rm -rf "$scratch"
+            if [[ "$current" == "$commit" ]]; then
+              echo "Already published, skipping: $ref (${commit:0:12})"
+              continue
+            fi
+            flatpak build-import-bundle --no-update-summary --gpg-sign="$GPG_KEY" \
+              "$WORK/repo" "$bundle" >/dev/null
+            echo "Added: $ref (${commit:0:12})"
+            added=$((added + 1))
+          done
+          echo "Added $added bundle(s)"
+
+      - name: Rebuild and sign the summary
+        env:
+          TITLE: ${{ inputs.title || inputs.remote_name }}
+        run: |
+          set -euo pipefail
+          flatpak build-update-repo --gpg-sign="$GPG_KEY" \
+            --generate-static-deltas --prune --title="$TITLE" "$WORK/repo"
+          echo "Indexed: $(ostree refs --repo="$WORK/repo" | grep '^app/' | tr '\n' ' ')"
+
+      - name: Write the remote and app files
+        env:
+          SITE_URL: ${{ inputs.site_url }}
+          REMOTE_NAME: ${{ inputs.remote_name }}
+          TITLE: ${{ inputs.title || inputs.remote_name }}
+          RUNTIME_REPO: ${{ inputs.runtime_repo }}
+        run: |
+          set -euo pipefail
+          SITE_URL="${SITE_URL%/}"
+          KEY_B64=$(gpg --export "$GPG_KEY" | base64 -w0)
+          gpg --armor --export "$GPG_KEY" > "$WORK/public.key"
+          printf '%s\n' "[Flatpak Repo]" "Title=$TITLE" "Url=$SITE_URL/repo/" \
+            "Homepage=$SITE_URL/" "GPGKey=$KEY_B64" > "$WORK/$REMOTE_NAME.flatpakrepo"
+          ostree refs --repo="$WORK/repo" | grep '^app/' | while IFS=/ read -r _ app_id arch branch; do
+            [[ -f "$WORK/$app_id.flatpakref.new" ]] && continue
+            printf '%s\n' "[Flatpak Ref]" "Name=$app_id" "Branch=$branch" \
+              "Title=$app_id from $TITLE" "Url=$SITE_URL/repo/" \
+              "SuggestRemoteName=$REMOTE_NAME" "RuntimeRepo=$RUNTIME_REPO" \
+              "IsRuntime=false" "GPGKey=$KEY_B64" > "$WORK/$app_id.flatpakref.new"
+            echo "flatpakref: $app_id ($arch/$branch)"
+          done
+          for f in "$WORK"/*.flatpakref.new; do mv "$f" "${f%.new}"; done
+
+      # Ordered so clients never see a half-updated repository: objects and
+      # deltas first (new names, nothing deleted), then the refs and the
+      # signed summary together (--delay-updates moves them into place at the
+      # end), and only then the --delete pass for pruned files. An interrupted
+      # upload leaves the previous summary in force.
+      - name: Upload
+        env:
+          SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
+          SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
+          SFTP_TARGET_DIR: ${{ secrets.SFTP_TARGET_DIR }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          DEST="$SFTP_USERNAME@$SFTP_SERVER:${SFTP_TARGET_DIR%/}/"
+          flags=(-a --itemize-changes)
+          if [[ "$DRY_RUN" == "true" ]]; then
+            flags+=(--dry-run)
+            echo "Dry run: the upload would make these changes"
+          fi
+          rsync "${flags[@]}" --exclude '/repo/refs/' --exclude '/repo/summary' \
+            --exclude '/repo/summary.*' "$WORK/" "$DEST"
+          rsync "${flags[@]}" --delay-updates "$WORK/" "$DEST"
+          rsync "${flags[@]}" --delete "$WORK/" "$DEST"
+
+      - name: Unlock the repository
+        if: always() && env.LOCKED == '1'
+        env:
+          SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
+          SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
+          OWNER: ${{ github.repository }} run ${{ github.run_id }}
+        run: |
+          $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" \
+            "[ \"\$(cat '$LOCK/owner' 2>/dev/null)\" = '$OWNER' ] && rm -rf '$LOCK'" || true
+          echo "Released the lock if this run held it"
+
+      - name: Remove the signing material
+        if: always()
+        run: rm -rf "$GNUPGHOME" "$SSH_DIR"
