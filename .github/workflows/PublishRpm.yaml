@@ -144,17 +144,9 @@ jobs:
       # keys/ (fetched from the same Maint commit this workflow runs from), so
       # a wrong or swapped GPG_PRIVATE_KEY secret fails here instead of
       # publishing packages nobody's installed key will accept.
-      - name: TEMP show workflow contexts
-        run: |
-          echo "github.job_workflow_sha=[${{ github.job_workflow_sha }}]"
-          echo "job.workflow_sha=[${{ job.workflow_sha }}]"
-          echo "job.workflow_ref=[${{ job.workflow_ref }}]"
-          echo "job.workflow_repository=[${{ job.workflow_repository }}]"
-          echo "github.workflow_sha=[${{ github.workflow_sha }}]"
-
       - name: Check the key against Maint's published key
         env:
-          MAINT_SHA: ${{ github.job_workflow_sha }}
+          MAINT_SHA: ${{ job.workflow_sha }}
           PUBLIC_KEY_FILE: ${{ inputs.public_key }}
         run: |
           set -euo pipefail
