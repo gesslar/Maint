@@ -102,6 +102,9 @@ on:
 jobs:
   PublishRpm:
     runs-on: ubuntu-latest
+    # Kept below the lock's 120-minute stale age, so a run that is still
+    # going can never have its lock taken over.
+    timeout-minutes: 90
     # Fedora, for createrepo_c and rpmsign.
     container: fedora:latest
     permissions:
@@ -188,7 +191,10 @@ jobs:
       # repository) would each push a snapshot missing the other's packages.
       # So hold a lock on the server from the pull to the upload. mkdir is
       # atomic; the lock sits beside the repository, outside what is synced
-      # and served. A lock older than 30 minutes is a crashed run's: taken over.
+      # and served. A lock untouched for 120 minutes is a crashed run's: taken
+      # over. The job's 90-minute limit keeps a live run from ever reaching
+      # that age, and the owner also refreshes it at every step
+      # (/tmp/keep-lock) and stops if it was lost.
       - name: Lock the repository
         env:
           SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
@@ -212,6 +218,16 @@ jobs:
             $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" "$try_lock" || rc=$?
             if [[ $rc -eq 0 ]]; then
               echo "LOCKED=1" >> "$GITHUB_ENV"
+              # Called at the start of each later step and between uploads:
+              # stops the run if another took the lock over, and refreshes
+              # the lock's age so it isn't taken over while this run works.
+              cat > /tmp/keep-lock <<KEEP
+          #!/usr/bin/env bash
+          $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" \\
+            "[ \\"\\\$(cat '$LOCK/owner' 2>/dev/null)\\" = '$OWNER' ] && touch '$LOCK'" \\
+            || { echo "::error::Lost the publish lock $LOCK; stopping before anything else is uploaded."; exit 1; }
+          KEEP
+              chmod +x /tmp/keep-lock
               echo "Locked"
               exit 0
             fi
@@ -220,7 +236,7 @@ jobs:
               exit 1
             fi
             $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" \
-              "[ -n \"\$(find '$LOCK' -maxdepth 0 -mmin +30 2>/dev/null)\" ] || exit 0
+              "[ -n \"\$(find '$LOCK' -maxdepth 0 -mmin +120 2>/dev/null)\" ] || exit 0
                if [ -f '$LOCK/owner' ]; then rm -rf '$LOCK'; else rmdir '$LOCK' 2>/dev/null; fi" || true
             echo "Locked by $($RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" "cat '$LOCK/owner' 2>/dev/null" || true); waiting ($attempt)"
             sleep 20
@@ -235,6 +251,7 @@ jobs:
           SFTP_TARGET_DIR: ${{ secrets.SFTP_TARGET_DIR }}
         run: |
           set -euo pipefail
+          /tmp/keep-lock
           mkdir -p "$WORK"
           rsync -a "$SFTP_USERNAME@$SFTP_SERVER:${SFTP_TARGET_DIR%/}/" "$WORK/"
           echo "Pulled $(find "$WORK" -name '*.rpm' | wc -l) packages"
@@ -242,6 +259,7 @@ jobs:
       - name: Add and sign the new packages
         run: |
           set -euo pipefail
+          /tmp/keep-lock
           added=0
           for pkg in /tmp/incoming/*.rpm; do
             name=$(basename "$pkg")
@@ -264,6 +282,7 @@ jobs:
       - name: Rebuild and sign the metadata
         run: |
           set -euo pipefail
+          /tmp/keep-lock
           rm -rf "$WORK/repodata"
           createrepo_c --quiet "$WORK"
           gpg --batch --yes --quiet \
@@ -272,11 +291,12 @@ jobs:
             --detach-sign --armor "$WORK/repodata/repomd.xml"
           echo "Indexed $(find "$WORK" -name '*.rpm' | wc -l) packages"
 
-      # Ordered so clients never see a half-updated repository: packages and
-      # data files first (new names, nothing deleted), then repomd.xml with
-      # its signature swapped in together (--delay-updates moves both into
-      # place at the end), and only then the --delete pass for superseded
-      # files. An interrupted upload leaves the previous metadata in force.
+      # Ordered so clients see the old repository or the new one: packages
+      # and data files first (new names, nothing deleted), then repomd.xml
+      # and its signature (--delay-updates renames them into place one after
+      # the other at the end, so a client fetching in that instant can get a
+      # mismatched pair and retry), and only then the --delete pass for
+      # superseded files.
       - name: Upload
         env:
           SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
@@ -291,9 +311,12 @@ jobs:
             flags+=(--dry-run)
             echo "Dry run: the upload would make these changes"
           fi
+          /tmp/keep-lock
           rsync "${flags[@]}" --exclude 'repodata/repomd.xml*' "$WORK/" "$DEST"
+          /tmp/keep-lock
           rsync "${flags[@]}" --delay-updates \
             "$WORK/repodata/repomd.xml" "$WORK/repodata/repomd.xml.asc" "${DEST}repodata/"
+          /tmp/keep-lock
           rsync "${flags[@]}" --delete "$WORK/" "$DEST"
 
       - name: Unlock the repository
@@ -309,4 +332,4 @@ jobs:
 
       - name: Remove the signing material
         if: always()
-        run: rm -rf "$GNUPGHOME" "$SSH_DIR"
+        run: rm -rf "$GNUPGHOME" "$SSH_DIR" /tmp/keep-lock
