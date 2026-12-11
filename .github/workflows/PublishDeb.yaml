@@ -3,13 +3,15 @@
 # Adds the .deb files attached to one of the calling repository's GitHub
 # Releases to a signed, self-hosted APT repository served over HTTPS, and
 # uploads the result over rsync/SSH. The repository on the server is the only
-# copy: each run pulls it, copies the new packages into pool/, rebuilds every
-# index from the pool with apt-ftparchive (no reprepro database to carry
-# around), signs Release (InRelease and Release.gpg), and pushes it back.
+# copy: each run pulls it, copies the new packages into pool/ under Debian's
+# <package>_<version>_<arch>.deb names, rebuilds every index from the pool
+# (dpkg-scanpackages for each architecture, apt-ftparchive for Release; no
+# reprepro database to carry around), signs Release (InRelease and
+# Release.gpg), and pushes it back.
 # Files outside pool/ and dists/ (an index page, the public key, an installer
 # script) travel along untouched.
 #
-# A package whose file name is already in the pool is skipped, so re-running
+# A package whose pool file name is already there is skipped, so re-running
 # for the same release only rebuilds and re-signs the indexes. Older versions
 # stay in the pool; apt installs the newest.
 #
@@ -316,8 +318,12 @@ jobs:
           /tmp/keep-lock
           added=0
           for deb in /tmp/incoming/*.deb; do
-            name=$(basename "$deb")
             pkg=$(dpkg-deb -f "$deb" Package)
+            version=$(dpkg-deb -f "$deb" Version)
+            arch=$(dpkg-deb -f "$deb" Architecture)
+            # Debian's file name (the epoch is not part of it), which the
+            # per-architecture scan below selects by.
+            name="${pkg}_${version#*:}_${arch}.deb"
             src=$(dpkg-deb -f "$deb" Source | cut -d' ' -f1)
             src=${src:-$pkg}
             if [[ "$src" == lib?* ]]; then prefix=${src:0:4}; else prefix=${src:0:1}; fi
@@ -349,7 +355,10 @@ jobs:
           for arch in $ARCHES; do
             d="$dist/$COMPONENT/binary-$arch"
             mkdir -p "$d"
-            apt-ftparchive --arch "$arch" packages "pool/$COMPONENT" > "$d/Packages"
+            # Every version, so apt can pick the newest (apt-ftparchive keeps
+            # only one per package, not necessarily the newest).
+            dpkg-scanpackages --multiversion --arch "$arch" "pool/$COMPONENT" /dev/null \
+              2>/dev/null > "$d/Packages"
             gzip -9nkf "$d/Packages"
             printf '%s\n' "Archive: $SUITE" "Origin: $ORIGIN" "Label: $LABEL" \
               "Component: $COMPONENT" "Architecture: $arch" > "$d/Release"
