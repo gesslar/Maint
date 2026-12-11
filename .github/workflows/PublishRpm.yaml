@@ -133,6 +133,37 @@ jobs:
           ssh-keyscan -H "$SFTP_SERVER" > "$SSH_DIR/known_hosts" 2>/dev/null
           echo "RSYNC_RSH=ssh -i $SSH_DIR/id_deploy -o IdentitiesOnly=yes -o UserKnownHostsFile=$SSH_DIR/known_hosts -o StrictHostKeyChecking=yes" >> "$GITHUB_ENV"
 
+      # The server holds the only copy, and the upload below uses --delete:
+      # two publishes to the same repository overlapping (from any calling
+      # repository) would each push a snapshot missing the other's packages.
+      # So hold a lock on the server from the pull to the upload. mkdir is
+      # atomic; the lock sits beside the repository, outside what is synced
+      # and served. A lock older than 30 minutes is a crashed run's: taken over.
+      - name: Lock the repository
+        env:
+          SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
+          SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
+          SFTP_TARGET_DIR: ${{ secrets.SFTP_TARGET_DIR }}
+          OWNER: ${{ github.repository }} run ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          LOCK="${SFTP_TARGET_DIR%/}.publish-lock"
+          echo "LOCK=$LOCK" >> "$GITHUB_ENV"
+          for attempt in $(seq 1 90); do
+            if $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" \
+                "mkdir '$LOCK' 2>/dev/null && echo '$OWNER' > '$LOCK/owner'"; then
+              echo "LOCKED=1" >> "$GITHUB_ENV"
+              echo "Locked"
+              exit 0
+            fi
+            $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" \
+              "[ -n \"\$(find '$LOCK' -maxdepth 0 -mmin +30 2>/dev/null)\" ] && rm -rf '$LOCK'" || true
+            echo "Locked by $($RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" "cat '$LOCK/owner' 2>/dev/null" || true); waiting ($attempt)"
+            sleep 20
+          done
+          echo "::error::Could not lock the repository within 30 minutes."
+          exit 1
+
       - name: Pull the repository
         env:
           SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
@@ -193,6 +224,17 @@ jobs:
             echo "Dry run: the upload would make these changes"
           fi
           rsync "${flags[@]}" "$WORK/" "$SFTP_USERNAME@$SFTP_SERVER:${SFTP_TARGET_DIR%/}/"
+
+      - name: Unlock the repository
+        if: always() && env.LOCKED == '1'
+        env:
+          SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
+          SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
+          OWNER: ${{ github.repository }} run ${{ github.run_id }}
+        run: |
+          $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" \
+            "[ \"\$(cat '$LOCK/owner' 2>/dev/null)\" = '$OWNER' ] && rm -rf '$LOCK'" || true
+          echo "Released the lock if this run held it"
 
       - name: Remove the signing material
         if: always()

@@ -16,6 +16,11 @@ or by hand to publish an existing release.
 5. `rsync -a --delete`s the tree back. Other files in the repository's directory (an index page,
    `public.key`, an installer script) are pulled and pushed back untouched.
 
+Steps 2 to 5 run under a lock on the server (a `<target>.publish-lock` directory beside the
+repository), so two publishes to the same repository, from any repositories, take turns instead
+of overwriting each other. A lock older than 30 minutes is treated as left by a crashed run and
+taken over.
+
 With `dry_run: true` it does everything except the upload, and prints what the upload would
 change.
 
