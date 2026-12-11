@@ -68,6 +68,7 @@ runs the whole reusable pipeline.
 | [Release Muddy Inject Mupdate](Release-Muddy-Inject-Mupdate.md) | Legacy alias of Release Mudlet with Mupdate always injected |
 | [Release Docusaurus](Release-Docusaurus.md) | Builds a **Docusaurus** site and deploys it via rsync/SSH |
 | [Release Starlight](Release-Starlight.md) | Builds a **Starlight** site and deploys it via rsync/SSH |
+| [Publish RPM](Publish-Rpm.md) | Adds a release's **`.rpm`** files to a signed, self-hosted dnf repository via rsync/SSH |
 
 ## Conventions shared across these workflows
 
