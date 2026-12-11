@@ -154,6 +154,10 @@ jobs:
     container: ubuntu:latest
     permissions:
       contents: read
+    # The steps are bash; Ubuntu's sh is dash.
+    defaults:
+      run:
+        shell: bash
 
     env:
       TAG: ${{ inputs.tag }}
