@@ -197,16 +197,22 @@ jobs:
           set -euo pipefail
           LOCK="${LOCK_DIR:-${SFTP_TARGET_DIR%/}.publish-lock}"
           echo "LOCK=$LOCK" >> "$GITHUB_ENV"
+          # One remote call decides: 0 = locked; 2 = the lock can't be created
+          # at all (parent not writable); anything else = held by another run.
+          # Deciding from the parent's permissions, not from whether the lock
+          # still exists, keeps a lock released mid-check from looking fatal.
+          try_lock="mkdir '$LOCK' 2>/dev/null && { echo '$OWNER' > '$LOCK/owner'; exit 0; }
+                    [ -w \"\$(dirname '$LOCK')\" ] || exit 2
+                    exit 1"
           for attempt in $(seq 1 90); do
-            if $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" \
-                "mkdir '$LOCK' 2>/dev/null && echo '$OWNER' > '$LOCK/owner'"; then
+            rc=0
+            $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" "$try_lock" || rc=$?
+            if [[ $rc -eq 0 ]]; then
               echo "LOCKED=1" >> "$GITHUB_ENV"
               echo "Locked"
               exit 0
             fi
-            # mkdir failed. With no lock there, it can't be created at all
-            # (no write access to its parent): stop now instead of waiting.
-            if ! $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" "[ -d '$LOCK' ]"; then
+            if [[ $rc -eq 2 ]]; then
               echo "::error::Cannot create the lock $LOCK on the server. The login needs write access to its parent; or set lock_dir."
               exit 1
             fi
