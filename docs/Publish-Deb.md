@@ -19,7 +19,7 @@ hand to publish an existing release.
 5. Rebuilds the component's indexes under `dists/<codename>/`: a `Packages` index per
    architecture with every version (`dpkg-scanpackages --multiversion`; `all` packages go into
    each). Other components under the same codename are left as they are. Then writes `Release`
-   with `apt-ftparchive`, listing every component there, signed as `InRelease` and
+   with `apt-ftparchive`, listing every component and architecture there, signed as `InRelease` and
    `Release.gpg`.
 6. Uploads the pool first, then `dists/` (renamed into place one after the other at the end, so
    only a client fetching in that instant can get a `Release` and index that don't match, and a

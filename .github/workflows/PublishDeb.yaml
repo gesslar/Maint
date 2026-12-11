@@ -368,13 +368,18 @@ jobs:
           done
           components=$(find "$dist" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tr '\n' ' ')
           components=${components% }
-          echo "Components: $components"
+          # Every architecture any component has an index for, so publishing
+          # one component for fewer architectures doesn't hide another's.
+          arches=$(find "$dist" -mindepth 2 -maxdepth 2 -type d -name 'binary-*' -printf '%f\n' \
+            | sed 's/^binary-//' | sort -u | tr '\n' ' ')
+          arches=${arches% }
+          echo "Components: $components; architectures: $arches"
           apt-ftparchive \
             -o APT::FTPArchive::Release::Origin="$ORIGIN" \
             -o APT::FTPArchive::Release::Label="$LABEL" \
             -o APT::FTPArchive::Release::Suite="$SUITE" \
             -o APT::FTPArchive::Release::Codename="$CODENAME" \
-            -o APT::FTPArchive::Release::Architectures="$ARCHES" \
+            -o APT::FTPArchive::Release::Architectures="$arches" \
             -o APT::FTPArchive::Release::Components="$components" \
             -o APT::FTPArchive::Release::Description="$DESCRIPTION" \
             release "$dist" > /tmp/Release
