@@ -25,9 +25,9 @@ or by hand to publish an existing release.
 Steps 3 to 6 run under a lock on the server (by default a `<target>.publish-lock` directory
 beside the repository, so the login needs write access to its parent; `lock_dir` puts it
 elsewhere), so two publishes to the same repository, from any repositories, take turns instead
-of overwriting each other. A lock older than 30 minutes is treated as left by a crashed run and
-taken over; a running publish refreshes its lock at every step, and stops if it ever finds the
-lock taken over.
+of overwriting each other. A lock untouched for 120 minutes is treated as left by a crashed run
+and taken over; the job is limited to 90 minutes, so a running publish never gets there; it also
+refreshes its lock at every step, and stops if it ever finds the lock taken over.
 
 With `dry_run: true` it does everything except the upload, and prints what the upload would
 change.

@@ -102,6 +102,9 @@ on:
 jobs:
   PublishRpm:
     runs-on: ubuntu-latest
+    # Kept below the lock's 120-minute stale age, so a run that is still
+    # going can never have its lock taken over.
+    timeout-minutes: 90
     # Fedora, for createrepo_c and rpmsign.
     container: fedora:latest
     permissions:
@@ -188,8 +191,10 @@ jobs:
       # repository) would each push a snapshot missing the other's packages.
       # So hold a lock on the server from the pull to the upload. mkdir is
       # atomic; the lock sits beside the repository, outside what is synced
-      # and served. A lock untouched for 30 minutes is a crashed run's: taken over. The owner
-      # refreshes it at every step (/tmp/keep-lock) and stops if it was lost.
+      # and served. A lock untouched for 120 minutes is a crashed run's: taken
+      # over. The job's 90-minute limit keeps a live run from ever reaching
+      # that age, and the owner also refreshes it at every step
+      # (/tmp/keep-lock) and stops if it was lost.
       - name: Lock the repository
         env:
           SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
@@ -231,7 +236,7 @@ jobs:
               exit 1
             fi
             $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" \
-              "[ -n \"\$(find '$LOCK' -maxdepth 0 -mmin +30 2>/dev/null)\" ] || exit 0
+              "[ -n \"\$(find '$LOCK' -maxdepth 0 -mmin +120 2>/dev/null)\" ] || exit 0
                if [ -f '$LOCK/owner' ]; then rm -rf '$LOCK'; else rmdir '$LOCK' 2>/dev/null; fi" || true
             echo "Locked by $($RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" "cat '$LOCK/owner' 2>/dev/null" || true); waiting ($attempt)"
             sleep 20

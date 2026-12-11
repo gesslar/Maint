@@ -39,8 +39,8 @@
 #
 #   default_branch (string, default: "stable")
 #     For an app with several branches, the one <app-id>.flatpakref installs;
-#     each branch also gets <app-id>.<branch>.flatpakref. An app with one
-#     branch always uses it.
+#     each branch also gets branches/<branch>/<app-id>.flatpakref. An app
+#     with one branch always uses it.
 #
 #   dry_run (boolean, default: false)
 #     Do everything except the upload; print what the upload would change.
@@ -146,6 +146,9 @@ on:
 jobs:
   PublishFlatpak:
     runs-on: ubuntu-latest
+    # Kept below the lock's 120-minute stale age, so a run that is still
+    # going can never have its lock taken over.
+    timeout-minutes: 90
     # Fedora, for flatpak and ostree.
     container: fedora:latest
     permissions:
@@ -239,8 +242,10 @@ jobs:
       # repository) would each push a snapshot missing the other's apps.
       # So hold a lock on the server from the pull to the upload. mkdir is
       # atomic; the lock sits beside the repository, outside what is synced
-      # and served. A lock untouched for 30 minutes is a crashed run's: taken over. The owner
-      # refreshes it at every step (/tmp/keep-lock) and stops if it was lost.
+      # and served. A lock untouched for 120 minutes is a crashed run's: taken
+      # over. The job's 90-minute limit keeps a live run from ever reaching
+      # that age, and the owner also refreshes it at every step
+      # (/tmp/keep-lock) and stops if it was lost.
       - name: Lock the repository
         env:
           SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
@@ -282,7 +287,7 @@ jobs:
               exit 1
             fi
             $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" \
-              "[ -n \"\$(find '$LOCK' -maxdepth 0 -mmin +30 2>/dev/null)\" ] || exit 0
+              "[ -n \"\$(find '$LOCK' -maxdepth 0 -mmin +120 2>/dev/null)\" ] || exit 0
                if [ -f '$LOCK/owner' ]; then rm -rf '$LOCK'; else rmdir '$LOCK' 2>/dev/null; fi" || true
             echo "Locked by $($RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" "cat '$LOCK/owner' 2>/dev/null" || true); waiting ($attempt)"
             sleep 20
@@ -358,25 +363,30 @@ jobs:
           printf '%s\n' "[Flatpak Repo]" "Title=$TITLE" "Url=$SITE_URL/repo/" \
             "Homepage=$SITE_URL/" "GPGKey=$KEY_B64" > "$WORK/$REMOTE_NAME.flatpakrepo"
           ref_file() {  # $1 app id, $2 branch, $3 file
+            mkdir -p "$(dirname "$3")"
             printf '%s\n' "[Flatpak Ref]" "Name=$1" "Branch=$2" \
               "Title=$1 from $TITLE" "Url=$SITE_URL/repo/" \
               "SuggestRemoteName=$REMOTE_NAME" "RuntimeRepo=$RUNTIME_REPO" \
               "IsRuntime=false" "GPGKey=$KEY_B64" > "$3"
           }
           # <app-id>.flatpakref installs the app's only branch, or with
-          # several, default_branch (else the first, with a warning); every
-          # branch of a many-branch app also gets <app-id>.<branch>.flatpakref.
-          refs=$(ostree refs --repo="$WORK/repo" | grep '^app/' | cut -d/ -f2,4 | sort -u)
-          for app_id in $(cut -d/ -f1 <<< "$refs" | sort -u); do
-            branches=$(grep "^$app_id/" <<< "$refs" | cut -d/ -f2)
+          # several, default_branch (else the first, with a warning). Every
+          # branch of a many-branch app also gets
+          # branches/<branch>/<app-id>.flatpakref, a path no app's own file
+          # can collide with. App ids and branches are compared as exact
+          # strings, never as patterns.
+          rm -rf "$WORK/branches"
+          refs=$(ostree refs --repo="$WORK/repo" | awk -F/ '$1 == "app" {print $2 "\t" $4}' | sort -u)
+          for app_id in $(cut -f1 <<< "$refs" | sort -u); do
+            branches=$(awk -F'\t' -v a="$app_id" '$1 == a {print $2}' <<< "$refs")
             if [[ $(wc -l <<< "$branches") -eq 1 ]]; then
               pick=$branches
             else
               for b in $branches; do
-                ref_file "$app_id" "$b" "$WORK/$app_id.$b.flatpakref"
-                echo "flatpakref: $app_id.$b"
+                ref_file "$app_id" "$b" "$WORK/branches/$b/$app_id.flatpakref"
+                echo "flatpakref: branches/$b/$app_id"
               done
-              if grep -qx "$DEFAULT_BRANCH" <<< "$branches"; then
+              if awk -v d="$DEFAULT_BRANCH" '$0 == d {f=1} END {exit !f}' <<< "$branches"; then
                 pick=$DEFAULT_BRANCH
               else
                 pick=$(head -n1 <<< "$branches")
