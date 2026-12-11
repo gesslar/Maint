@@ -7,19 +7,23 @@ or by hand to publish an existing release.
 ## What it does
 
 1. Downloads the release's `.rpm` assets (`pattern`, default `*.rpm`).
-2. Pulls the whole repository from the server. The server holds the only copy, so nothing
+2. Checks the signing key against Maint's published key (`keys/gesslar.dev.asc` by default,
+   fetched from the same Maint commit the workflow runs from) and stops if the fingerprints
+   differ.
+3. Pulls the whole repository from the server. The server holds the only copy, so nothing
    needs to live on your machine.
-3. Copies in each package whose file name isn't there yet (into `<arch>/`) and signs it with
+4. Copies in each package whose file name isn't there yet (into `<arch>/`) and signs it with
    `rpmsign`. Packages already published are skipped, so re-running for a release only rebuilds
    the metadata.
-4. Rebuilds `repodata/` with `createrepo_c` and signs `repomd.xml` (`repomd.xml.asc`).
-5. Uploads in an order clients never see half-done: packages and data files first, then
+5. Rebuilds `repodata/` with `createrepo_c` and signs `repomd.xml` (`repomd.xml.asc`).
+6. Uploads in an order clients never see half-done: packages and data files first, then
    `repomd.xml` and its signature together, then a `--delete` pass for superseded files. Other
    files in the repository's directory (an index page, `public.key`, an installer script) are
    pulled and pushed back untouched.
 
-Steps 2 to 5 run under a lock on the server (a `<target>.publish-lock` directory beside the
-repository), so two publishes to the same repository, from any repositories, take turns instead
+Steps 3 to 6 run under a lock on the server (by default a `<target>.publish-lock` directory
+beside the repository, so the login needs write access to its parent; `lock_dir` puts it
+elsewhere), so two publishes to the same repository, from any repositories, take turns instead
 of overwriting each other. A lock older than 30 minutes is treated as left by a crashed run and
 taken over.
 
@@ -70,6 +74,8 @@ automatically.
 | `tag` | (required) | Release tag in the calling repository whose packages to publish. |
 | `pattern` | `*.rpm` | Glob of the release assets to publish. |
 | `dry_run` | `false` | Do everything except the upload; print what it would change. |
+| `public_key` | `keys/gesslar.dev.asc` | Path in gesslar/Maint of the public key the signing key must match. |
+| `lock_dir` | `<target>.publish-lock` | Where on the server to hold the publish lock. |
 
 ## Secrets
 

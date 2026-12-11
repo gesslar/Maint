@@ -21,6 +21,13 @@
 #   dry_run (boolean, default: false)
 #     Do everything except the upload; print what the upload would change.
 #
+#   public_key (string, default: "keys/gesslar.dev.asc")
+#     Path in gesslar/Maint of the public key the signing key must match.
+#
+#   lock_dir (string, default: "<SFTP_TARGET_DIR>.publish-lock")
+#     Where on the server to hold the publish lock. The default sits beside
+#     the repository, so the login needs write access to its parent.
+#
 # SECRETS (required):
 #   GPG_PRIVATE_KEY   Armored private key that signs the packages and repodata.
 #   GPG_PASSPHRASE    Its passphrase.
@@ -65,6 +72,14 @@ on:
         description: "Do everything except the upload"
         type: boolean
         default: false
+      public_key:
+        description: "Path in gesslar/Maint of the public key the signing key must match"
+        type: string
+        default: "keys/gesslar.dev.asc"
+      lock_dir:
+        description: "Lock directory on the server (default: <target>.publish-lock beside it)"
+        type: string
+        default: ""
     secrets:
       GPG_PRIVATE_KEY:
         required: true
@@ -125,6 +140,26 @@ jobs:
           echo "GPG_KEY=$KEY" >> "$GITHUB_ENV"
           echo "Signing with $KEY"
 
+      # Second path: the signing key must be the one published in Maint's
+      # keys/ (fetched from the same Maint commit this workflow runs from), so
+      # a wrong or swapped GPG_PRIVATE_KEY secret fails here instead of
+      # publishing packages nobody's installed key will accept.
+      - name: Check the key against Maint's published key
+        env:
+          MAINT_SHA: ${{ github.job_workflow_sha }}
+          PUBLIC_KEY_FILE: ${{ inputs.public_key }}
+        run: |
+          set -euo pipefail
+          URL="https://raw.githubusercontent.com/gesslar/Maint/$MAINT_SHA/$PUBLIC_KEY_FILE"
+          curl -fsSL "$URL" -o /tmp/published.asc
+          WANT=$(gpg --with-colons --import-options show-only --import /tmp/published.asc 2>/dev/null \
+            | awk -F: '/^fpr:/ {print $10; exit}')
+          if [[ -z "$WANT" || "$WANT" != "$GPG_KEY" ]]; then
+            echo "::error::The signing key ($GPG_KEY) is not the key published at $URL (${WANT:-none})."
+            exit 1
+          fi
+          echo "Matches $PUBLIC_KEY_FILE in gesslar/Maint@${MAINT_SHA:0:7}"
+
       - name: Set up SSH
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -157,9 +192,10 @@ jobs:
           SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
           SFTP_TARGET_DIR: ${{ secrets.SFTP_TARGET_DIR }}
           OWNER: ${{ github.repository }} run ${{ github.run_id }}
+          LOCK_DIR: ${{ inputs.lock_dir }}
         run: |
           set -euo pipefail
-          LOCK="${SFTP_TARGET_DIR%/}.publish-lock"
+          LOCK="${LOCK_DIR:-${SFTP_TARGET_DIR%/}.publish-lock}"
           echo "LOCK=$LOCK" >> "$GITHUB_ENV"
           for attempt in $(seq 1 90); do
             if $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" \
@@ -167,6 +203,12 @@ jobs:
               echo "LOCKED=1" >> "$GITHUB_ENV"
               echo "Locked"
               exit 0
+            fi
+            # mkdir failed. With no lock there, it can't be created at all
+            # (no write access to its parent): stop now instead of waiting.
+            if ! $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" "[ -d '$LOCK' ]"; then
+              echo "::error::Cannot create the lock $LOCK on the server. The login needs write access to its parent; or set lock_dir."
+              exit 1
             fi
             $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" \
               "[ -n \"\$(find '$LOCK' -maxdepth 0 -mmin +30 2>/dev/null)\" ] && rm -rf '$LOCK'" || true

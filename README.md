@@ -49,6 +49,20 @@ and repository-variable overrides.
 - [Release Starlight](docs/Release-Starlight.md) — build a Starlight site, deploy via rsync/SSH
 - [Publish RPM](docs/Publish-Rpm.md) — add a release's `.rpm` files to a signed, self-hosted dnf repo
 
+## Signing key
+
+Packages and repositories published by these workflows (rpm.gesslar.dev, deb.gesslar.dev,
+fp.gesslar.dev) are signed with one key. Its public half is
+**[`keys/gesslar.dev.asc`](keys/gesslar.dev.asc)**:
+
+```
+CB2E 0395 9ADC 73D7 54EB  A1E4 50B7 A915 731D 8FD4
+```
+
+This repository is the second place to check it: the key a repository serves should have that
+fingerprint. The publish workflows check the same thing before signing, and refuse to publish
+with any other key.
+
 ## License
 
 [0BSD](LICENSE.txt) (BSD Zero Clause License).
