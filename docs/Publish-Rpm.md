@@ -16,8 +16,9 @@ or by hand to publish an existing release.
    `rpmsign`. Packages already published are skipped, so re-running for a release only rebuilds
    the metadata.
 5. Rebuilds `repodata/` with `createrepo_c` and signs `repomd.xml` (`repomd.xml.asc`).
-6. Uploads in an order clients never see half-done: packages and data files first, then
-   `repomd.xml` and its signature together, then a `--delete` pass for superseded files. Other
+6. Uploads packages and data files first, then `repomd.xml` and its signature (renamed into
+   place one after the other at the end, so only a client fetching in that instant can get a
+   mismatched pair, and a retry fixes it), then a `--delete` pass for superseded files. Other
    files in the repository's directory (an index page, `public.key`, an installer script) are
    pulled and pushed back untouched.
 
@@ -25,7 +26,8 @@ Steps 3 to 6 run under a lock on the server (by default a `<target>.publish-lock
 beside the repository, so the login needs write access to its parent; `lock_dir` puts it
 elsewhere), so two publishes to the same repository, from any repositories, take turns instead
 of overwriting each other. A lock older than 30 minutes is treated as left by a crashed run and
-taken over.
+taken over; a running publish refreshes its lock at every step, and stops if it ever finds the
+lock taken over.
 
 With `dry_run: true` it does everything except the upload, and prints what the upload would
 change.

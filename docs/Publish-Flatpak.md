@@ -18,16 +18,21 @@ release is published, or by hand to publish an existing release.
 5. Rebuilds the signed summary, the AppStream data software centres search, and static deltas
    (`flatpak build-update-repo`).
 6. Writes `<remote_name>.flatpakrepo` (adds the remote), one `<app-id>.flatpakref` per app
-   (installs it and adds the remote), and `public.key`.
-7. Uploads in an order clients never see half-done: objects and deltas first, then the refs and
-   the signed summary together, then a `--delete` pass for pruned files. Other files in the
+   (installs it and adds the remote), and `public.key`. An app with several branches also gets
+   `<app-id>.<branch>.flatpakref` for each, and its `<app-id>.flatpakref` installs
+   `default_branch`.
+7. Uploads objects and deltas first, then the refs and the signed summary (renamed into place
+   one after the other at the end, so only a client fetching in that instant can get a summary
+   and signature that don't match, and a retry fixes it), then a `--delete` pass for pruned
+   files. Other files in the
    directory (an index page, `.htaccess`) are pulled and pushed back untouched.
 
 Steps 3 to 7 run under the same kind of server lock as [Publish RPM](Publish-Rpm.md): by
 default a `<target>.publish-lock` directory beside the site, so the login needs write access to
 its parent; `lock_dir` puts it elsewhere. Two publishes to the same repository take turns
 instead of overwriting each other, and a lock older than 30 minutes is treated as left by a
-crashed run and taken over.
+crashed run and taken over; a running publish refreshes its lock at every step, and stops
+if it ever finds the lock taken over.
 
 With `dry_run: true` it does everything except the upload, and prints what the upload would
 change.
@@ -81,6 +86,7 @@ automatically.
 | `remote_name` | `gesslar` | Remote name users' Flatpak gives the repository; also the `.flatpakrepo` file name. |
 | `title` | `remote_name` | The remote's title, shown by software centres. |
 | `runtime_repo` | Flathub | Where clients get the runtimes the apps need (`RuntimeRepo=` in each `.flatpakref`). |
+| `default_branch` | `stable` | For an app with several branches, the one `<app-id>.flatpakref` installs. An app with one branch always uses it. |
 | `dry_run` | `false` | Do everything except the upload; print what it would change. |
 | `public_key` | `keys/gesslar.dev.asc` | Path in gesslar/Maint of the public key the signing key must match. |
 | `lock_dir` | `<target>.publish-lock` | Where on the server to hold the publish lock: a dedicated path the workflow creates and deletes, not an existing folder. A stale folder is removed only if it holds the workflow's `owner` file or is empty. |

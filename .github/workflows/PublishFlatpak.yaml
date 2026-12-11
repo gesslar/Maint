@@ -37,6 +37,11 @@
 #     Where clients get the runtimes the apps need (RuntimeRepo= in each
 #     .flatpakref).
 #
+#   default_branch (string, default: "stable")
+#     For an app with several branches, the one <app-id>.flatpakref installs;
+#     each branch also gets <app-id>.<branch>.flatpakref. An app with one
+#     branch always uses it.
+#
 #   dry_run (boolean, default: false)
 #     Do everything except the upload; print what the upload would change.
 #
@@ -106,6 +111,10 @@ on:
         description: "Where clients get the runtimes the apps need"
         type: string
         default: "https://dl.flathub.org/repo/flathub.flatpakrepo"
+      default_branch:
+        description: "Branch <app-id>.flatpakref installs when an app has several"
+        type: string
+        default: "stable"
       dry_run:
         description: "Do everything except the upload"
         type: boolean
@@ -230,7 +239,8 @@ jobs:
       # repository) would each push a snapshot missing the other's apps.
       # So hold a lock on the server from the pull to the upload. mkdir is
       # atomic; the lock sits beside the repository, outside what is synced
-      # and served. A lock older than 30 minutes is a crashed run's: taken over.
+      # and served. A lock untouched for 30 minutes is a crashed run's: taken over. The owner
+      # refreshes it at every step (/tmp/keep-lock) and stops if it was lost.
       - name: Lock the repository
         env:
           SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
@@ -254,6 +264,16 @@ jobs:
             $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" "$try_lock" || rc=$?
             if [[ $rc -eq 0 ]]; then
               echo "LOCKED=1" >> "$GITHUB_ENV"
+              # Called at the start of each later step and between uploads:
+              # stops the run if another took the lock over, and refreshes
+              # the lock's age so it isn't taken over while this run works.
+              cat > /tmp/keep-lock <<KEEP
+          #!/usr/bin/env bash
+          $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" \\
+            "[ \\"\\\$(cat '$LOCK/owner' 2>/dev/null)\\" = '$OWNER' ] && touch '$LOCK'" \\
+            || { echo "::error::Lost the publish lock $LOCK; stopping before anything else is uploaded."; exit 1; }
+          KEEP
+              chmod +x /tmp/keep-lock
               echo "Locked"
               exit 0
             fi
@@ -277,6 +297,7 @@ jobs:
           SFTP_TARGET_DIR: ${{ secrets.SFTP_TARGET_DIR }}
         run: |
           set -euo pipefail
+          /tmp/keep-lock
           mkdir -p "$WORK"
           rsync -a "$SFTP_USERNAME@$SFTP_SERVER:${SFTP_TARGET_DIR%/}/" "$WORK/"
           if [[ ! -d "$WORK/repo/objects" ]]; then
@@ -290,6 +311,7 @@ jobs:
       - name: Import and sign the new bundles
         run: |
           set -euo pipefail
+          /tmp/keep-lock
           added=0
           for bundle in /tmp/incoming/*.flatpak; do
             scratch=$(mktemp -d)
@@ -315,6 +337,7 @@ jobs:
           TITLE: ${{ inputs.title || inputs.remote_name }}
         run: |
           set -euo pipefail
+          /tmp/keep-lock
           flatpak build-update-repo --gpg-sign="$GPG_KEY" \
             --generate-static-deltas --prune --title="$TITLE" "$WORK/repo"
           echo "Indexed: $(ostree refs --repo="$WORK/repo" | grep '^app/' | tr '\n' ' ')"
@@ -325,28 +348,51 @@ jobs:
           REMOTE_NAME: ${{ inputs.remote_name }}
           TITLE: ${{ inputs.title || inputs.remote_name }}
           RUNTIME_REPO: ${{ inputs.runtime_repo }}
+          DEFAULT_BRANCH: ${{ inputs.default_branch }}
         run: |
           set -euo pipefail
+          /tmp/keep-lock
           SITE_URL="${SITE_URL%/}"
           KEY_B64=$(gpg --export "$GPG_KEY" | base64 -w0)
           gpg --armor --export "$GPG_KEY" > "$WORK/public.key"
           printf '%s\n' "[Flatpak Repo]" "Title=$TITLE" "Url=$SITE_URL/repo/" \
             "Homepage=$SITE_URL/" "GPGKey=$KEY_B64" > "$WORK/$REMOTE_NAME.flatpakrepo"
-          ostree refs --repo="$WORK/repo" | grep '^app/' | while IFS=/ read -r _ app_id arch branch; do
-            [[ -f "$WORK/$app_id.flatpakref.new" ]] && continue
-            printf '%s\n' "[Flatpak Ref]" "Name=$app_id" "Branch=$branch" \
-              "Title=$app_id from $TITLE" "Url=$SITE_URL/repo/" \
+          ref_file() {  # $1 app id, $2 branch, $3 file
+            printf '%s\n' "[Flatpak Ref]" "Name=$1" "Branch=$2" \
+              "Title=$1 from $TITLE" "Url=$SITE_URL/repo/" \
               "SuggestRemoteName=$REMOTE_NAME" "RuntimeRepo=$RUNTIME_REPO" \
-              "IsRuntime=false" "GPGKey=$KEY_B64" > "$WORK/$app_id.flatpakref.new"
-            echo "flatpakref: $app_id ($arch/$branch)"
+              "IsRuntime=false" "GPGKey=$KEY_B64" > "$3"
+          }
+          # <app-id>.flatpakref installs the app's only branch, or with
+          # several, default_branch (else the first, with a warning); every
+          # branch of a many-branch app also gets <app-id>.<branch>.flatpakref.
+          refs=$(ostree refs --repo="$WORK/repo" | grep '^app/' | cut -d/ -f2,4 | sort -u)
+          for app_id in $(cut -d/ -f1 <<< "$refs" | sort -u); do
+            branches=$(grep "^$app_id/" <<< "$refs" | cut -d/ -f2)
+            if [[ $(wc -l <<< "$branches") -eq 1 ]]; then
+              pick=$branches
+            else
+              for b in $branches; do
+                ref_file "$app_id" "$b" "$WORK/$app_id.$b.flatpakref"
+                echo "flatpakref: $app_id.$b"
+              done
+              if grep -qx "$DEFAULT_BRANCH" <<< "$branches"; then
+                pick=$DEFAULT_BRANCH
+              else
+                pick=$(head -n1 <<< "$branches")
+                echo "::warning::$app_id has no '$DEFAULT_BRANCH' branch; $app_id.flatpakref installs '$pick'."
+              fi
+            fi
+            ref_file "$app_id" "$pick" "$WORK/$app_id.flatpakref"
+            echo "flatpakref: $app_id ($pick)"
           done
-          for f in "$WORK"/*.flatpakref.new; do mv "$f" "${f%.new}"; done
 
-      # Ordered so clients never see a half-updated repository: objects and
-      # deltas first (new names, nothing deleted), then the refs and the
-      # signed summary together (--delay-updates moves them into place at the
-      # end), and only then the --delete pass for pruned files. An interrupted
-      # upload leaves the previous summary in force.
+      # Ordered so clients see the old repository or the new one: objects
+      # and deltas first (new names, nothing deleted), then the refs and the
+      # signed summary (--delay-updates renames them into place one after the
+      # other at the end, so a client fetching in that instant can get a
+      # summary and signature that don't match, and retry), and only then
+      # the --delete pass for pruned files.
       - name: Upload
         env:
           SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
@@ -361,9 +407,12 @@ jobs:
             flags+=(--dry-run)
             echo "Dry run: the upload would make these changes"
           fi
+          /tmp/keep-lock
           rsync "${flags[@]}" --exclude '/repo/refs/' --exclude '/repo/summary' \
             --exclude '/repo/summary.*' "$WORK/" "$DEST"
+          /tmp/keep-lock
           rsync "${flags[@]}" --delay-updates "$WORK/" "$DEST"
+          /tmp/keep-lock
           rsync "${flags[@]}" --delete "$WORK/" "$DEST"
 
       - name: Unlock the repository
@@ -379,4 +428,4 @@ jobs:
 
       - name: Remove the signing material
         if: always()
-        run: rm -rf "$GNUPGHOME" "$SSH_DIR"
+        run: rm -rf "$GNUPGHOME" "$SSH_DIR" /tmp/keep-lock
