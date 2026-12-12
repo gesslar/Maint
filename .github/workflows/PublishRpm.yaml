@@ -304,13 +304,25 @@ jobs:
           /tmp/keep-lock
           apps=/tmp/apps
           mkdir -p "$apps"
-          # The newest version of each package, whichever architecture has it.
+          # The newest version of each package, whichever architecture has it:
+          # dnf gives the newest per architecture, and RPM's own comparison
+          # (sort -V orders some versions differently) picks between those.
           dnf repoquery -q --repofrompath="work,file://$WORK" --repo=work \
             --setopt=work.gpgcheck=0 --setopt=work.repo_gpgcheck=0 \
             --setopt=ignorearch=1 --latest-limit=1 --qf '%{name}\t%{evr}\t%{arch}\t%{location}\n' \
-            | awk -F'\t' 'NF == 4 && $3 != "src"' | sort -t$'\t' -k1,1 -k2,2V \
-            | awk -F'\t' '{ newest[$1] = $4 } END { for (n in newest) print n "\t" newest[n] }' \
-            | sort > "$apps/newest"
+            > "$apps/candidates"
+          declare -A newest=() files=()
+          while IFS=$'\t' read -r name evr arch url; do
+            [[ -n "$name" && "$arch" != "src" ]] || continue
+            if [[ -z "${newest[$name]:-}" ]] \
+              || [[ $(rpm --eval "%{lua: print(rpm.vercmp('$evr', '${newest[$name]}'))}") == 1 ]]; then
+              newest[$name]=$evr
+              files[$name]=$url
+            fi
+          done < "$apps/candidates"
+          for name in "${!files[@]}"; do
+            printf '%s\t%s\n' "$name" "${files[$name]}"
+          done | sort > "$apps/newest"
 
           while IFS=$'\t' read -r name url; do
             pkg=${url#file://}
