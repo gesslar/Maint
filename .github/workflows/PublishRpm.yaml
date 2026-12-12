@@ -307,9 +307,10 @@ jobs:
           # The newest version of each package, whichever architecture has it:
           # dnf gives the newest per architecture, and RPM's own comparison
           # (sort -V orders some versions differently) picks between those.
+          # The format holds real tabs: not every dnf5 expands \t itself.
           dnf repoquery -q --repofrompath="work,file://$WORK" --repo=work \
             --setopt=work.gpgcheck=0 --setopt=work.repo_gpgcheck=0 \
-            --setopt=ignorearch=1 --latest-limit=1 --qf '%{name}\t%{evr}\t%{arch}\t%{location}\n' \
+            --setopt=ignorearch=1 --latest-limit=1 --qf $'%{name}\t%{evr}\t%{arch}\t%{location}\n' \
             > "$apps/candidates"
           declare -A newest=() files=()
           while IFS=$'\t' read -r name evr arch url; do
@@ -320,6 +321,10 @@ jobs:
               files[$name]=$url
             fi
           done < "$apps/candidates"
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "::warning title=App catalogue::No catalogue: could not read any package from dnf's list."
+            exit 0
+          fi
           for name in "${!files[@]}"; do
             printf '%s\t%s\n' "$name" "${files[$name]}"
           done | sort > "$apps/newest"
