@@ -19,6 +19,7 @@
 #   pool/<component>/<prefix>/<source>/<file>.deb
 #   dists/<codename>/{InRelease,Release,Release.gpg}
 #   dists/<codename>/<component>/binary-<arch>/{Packages,Packages.gz,Release}
+#   dists/<codename>/<component>/dep11/   the app catalogue, when there is one
 #
 # INPUTS:
 #   tag (string, required)
@@ -152,8 +153,12 @@ jobs:
     # Kept below the lock's 120-minute stale age, so a run that is still
     # going can never have its lock taken over.
     timeout-minutes: 90
-    # Ubuntu, for apt-ftparchive and dpkg-deb.
-    container: ubuntu:latest
+    # Ubuntu, for apt-ftparchive and dpkg-deb. Privileged because appstreamcli
+    # decodes icons in a sandbox of its own (bubblewrap), which can't be set up
+    # inside an ordinary container.
+    container:
+      image: ubuntu:latest
+      options: --privileged
     permissions:
       contents: read
     # The steps are bash; Ubuntu's sh is dash.
@@ -175,7 +180,8 @@ jobs:
         run: |
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            apt-utils dpkg-dev gnupg rsync openssh-client curl ca-certificates gh >/dev/null
+            apt-utils dpkg-dev gnupg rsync openssh-client curl ca-certificates gh \
+            appstream appstream-compose >/dev/null
 
       - name: Download the release's packages
         env:
@@ -339,13 +345,12 @@ jobs:
           done
           echo "Added $added package(s)"
 
-      - name: Rebuild and sign the indexes
+      - name: Rebuild the indexes
         env:
           SUITE: ${{ inputs.suite || inputs.codename }}
           ARCHES: ${{ inputs.architectures }}
           ORIGIN: ${{ inputs.origin || github.event.repository.name }}
           LABEL: ${{ inputs.label || inputs.origin || github.event.repository.name }}
-          DESCRIPTION: ${{ inputs.description || inputs.origin || github.event.repository.name }}
         run: |
           set -euo pipefail
           /tmp/keep-lock
@@ -366,6 +371,103 @@ jobs:
               "Component: $COMPONENT" "Architecture: $arch" > "$d/Release"
             echo "$arch: $(grep -c '^Package:' "$d/Packages" || true) package(s)"
           done
+
+      # What software centers such as Discover and GNOME Software show for an
+      # app (its name, icon, developer, screenshots): AppStream data from the
+      # newest version of each package that ships a /usr/share/metainfo file,
+      # in Debian's DEP-11 format. An app whose entry can't be built is left
+      # out with a warning: the packages still install without it, so it isn't
+      # worth failing for.
+      - name: Add the app catalogue
+        env:
+          ARCHES: ${{ inputs.architectures }}
+          ORIGIN: ${{ inputs.origin || github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          /tmp/keep-lock
+          cd "$WORK"
+          dep11="dists/$CODENAME/$COMPONENT/dep11"
+          apps=/tmp/apps
+          # Names the icon folder on clients, so it has to be a plain word and
+          # differ from other repositories'.
+          id=$(printf '%s' "$ORIGIN-$CODENAME-$COMPONENT" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-')
+          mkdir -p "$apps"
+          for arch in $ARCHES; do
+            declare -A newest=() files=()
+            while IFS=$'\t' read -r name version file; do
+              if [[ -z "${newest[$name]:-}" ]] || dpkg --compare-versions "$version" gt "${newest[$name]}"; then
+                newest[$name]=$version
+                files[$name]=$file
+              fi
+            done < <(awk -v RS= -F'\n' '{
+              n = v = f = ""
+              for (i = 1; i <= NF; i++) {
+                if ($i ~ /^Package: /) n = substr($i, 10)
+                if ($i ~ /^Version: /) v = substr($i, 10)
+                if ($i ~ /^Filename: /) f = substr($i, 11)
+              }
+              print n "\t" v "\t" f
+            }' "dists/$CODENAME/$COMPONENT/binary-$arch/Packages")
+
+            xml="$apps/$arch.xml"
+            : > "$xml"
+            while read -r name; do
+              [[ -n "$name" ]] || continue
+              deb=${files[$name]}
+              grep -qE ' \./usr/share/metainfo/[^/]+\.xml$' <<< "$(dpkg-deb -c "$deb")" || continue
+              dir="$apps/$arch/$name"
+              mkdir -p "$dir/root"
+              if ! dpkg-deb -x "$deb" "$dir/root" \
+                || ! appstreamcli compose --no-net --no-color --print-report=full --origin="$id" \
+                  --icon-policy=48x48=cached,64x64=cached,128x128=cached \
+                  --result-root="$dir" --data-dir="$dir/data" --icons-dir="$apps/icons" \
+                  "$dir/root" < /dev/null > "$dir/log" 2>&1; then
+                cat "$dir/log" || true
+                echo "::warning title=App catalogue::No entry for $name ($arch): its AppStream data could not be processed (see the log)."
+                continue
+              fi
+              # compose reads a directory, so it can't know the package;
+              # software centers need its name to connect the entry to it.
+              zcat "$dir/data/$id.xml.gz" \
+                | sed -n '/^  <component[ >]/,/^  <\/component>/p' \
+                | sed "s|^  <component[^s].*\$|&\n    <pkgname>$name</pkgname>|" >> "$xml"
+              echo "Added: $name ($arch, ${deb##*/})"
+            done < <(printf '%s\n' "${!files[@]}" | sort)
+
+            if [[ ! -s "$xml" ]]; then
+              echo "$arch: no package has AppStream data"
+              continue
+            fi
+            { echo '<?xml version="1.0" encoding="utf-8"?>'
+              echo '<components version="1.0">'
+              cat "$xml"
+              echo '</components>'
+            } > "$apps/catalogue.xml"
+            mkdir -p "$dep11"
+            rm -f "$apps/catalogue.yml"
+            appstreamcli convert "$apps/catalogue.xml" "$apps/catalogue.yml"
+            # convert leaves the origin out of the header.
+            sed "0,/^Version: .*/s//&\nOrigin: $id/" "$apps/catalogue.yml" > "$dep11/Components-$arch.yml"
+            gzip -9nkf "$dep11/Components-$arch.yml"
+          done
+          for dir in "$apps"/icons/*/; do
+            [[ -d "$dir" ]] || continue
+            tar="$dep11/icons-$(basename "$dir").tar"
+            tar -C "$dir" --sort=name --owner=0 --group=0 --mtime=@0 -cf "$tar" .
+            gzip -9nkf "$tar"
+          done
+
+      - name: Write and sign Release
+        env:
+          SUITE: ${{ inputs.suite || inputs.codename }}
+          ORIGIN: ${{ inputs.origin || github.event.repository.name }}
+          LABEL: ${{ inputs.label || inputs.origin || github.event.repository.name }}
+          DESCRIPTION: ${{ inputs.description || inputs.origin || github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          /tmp/keep-lock
+          cd "$WORK"
+          dist="dists/$CODENAME"
           components=$(find "$dist" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tr '\n' ' ')
           components=${components% }
           # Every architecture any component has an index for, so publishing

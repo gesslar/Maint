@@ -18,9 +18,9 @@ hand to publish an existing release.
    release only rebuilds the indexes. Older versions stay in the pool; apt installs the newest.
 5. Rebuilds the component's indexes under `dists/<codename>/`: a `Packages` index per
    architecture with every version (`dpkg-scanpackages --multiversion`; `all` packages go into
-   each). Other components under the same codename are left as they are. Then writes `Release`
-   with `apt-ftparchive`, listing every component and architecture there, signed as `InRelease` and
-   `Release.gpg`.
+   each), plus the app catalogue (see below). Other components under the same codename are left as
+   they are. Then writes `Release` with `apt-ftparchive`, listing every component and architecture
+   there, signed as `InRelease` and `Release.gpg`.
 6. Uploads the pool first, then `dists/` (renamed into place one after the other at the end, so
    only a client fetching in that instant can get a `Release` and index that don't match, and a
    retry fixes it), then a `--delete` pass. Other files in the repository's directory (an index
@@ -35,6 +35,24 @@ refreshes its lock at every step and stops if it ever finds the lock taken over.
 
 With `dry_run: true` it does everything except the upload, and prints what the upload would
 change.
+
+## App catalogue
+
+Software centers (Discover, GNOME Software) take an app's name, icon, developer and screenshots
+from a catalogue the repository publishes, not from the package. Without one they list the bare
+package, with no icon and an unknown author.
+
+The workflow makes that catalogue (AppStream, in Debian's DEP-11 format, under
+`dists/<codename>/<component>/dep11/`) from the newest version of every package that ships a
+`/usr/share/metainfo/*.xml` file, whichever release added it. There is nothing to configure, and
+packages without that file are left out. If an app's data can't be processed, it is left out with a
+warning and the publish goes on.
+
+The job's container runs privileged for this: `appstreamcli` decodes icons in a sandbox of its
+own, which can't be set up inside an ordinary container.
+
+To add the catalogue to a repository you have already published, run the workflow again for any
+release.
 
 ## Requirements
 
