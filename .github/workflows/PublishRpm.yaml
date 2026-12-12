@@ -8,6 +8,11 @@
 # repodata/ (an index page, the public key, an installer script) travel along
 # untouched.
 #
+# The metadata includes an app catalogue (AppStream) made from the newest
+# version of each package that ships a /usr/share/metainfo file, so software
+# centers such as Discover and GNOME Software show the app's name, icon,
+# developer and screenshots instead of a bare package.
+#
 # A package whose file name is already in the repository is skipped, so
 # re-running for the same release only rebuilds and re-signs the metadata.
 #
@@ -105,8 +110,12 @@ jobs:
     # Kept below the lock's 120-minute stale age, so a run that is still
     # going can never have its lock taken over.
     timeout-minutes: 90
-    # Fedora, for createrepo_c and rpmsign.
-    container: fedora:latest
+    # Fedora, for createrepo_c and rpmsign. Privileged because appstreamcli
+    # decodes icons in a sandbox of its own (bubblewrap), which can't be set up
+    # inside an ordinary container.
+    container:
+      image: fedora:latest
+      options: --privileged
     permissions:
       contents: read
 
@@ -119,7 +128,7 @@ jobs:
 
     steps:
       - name: Install tools
-        run: dnf install -y -q createrepo_c rpm-sign gnupg2 rsync openssh-clients gh
+        run: dnf install -y -q createrepo_c rpm-sign gnupg2 rsync openssh-clients gh appstream-compose cpio
 
       - name: Download the release's packages
         env:
@@ -279,17 +288,79 @@ jobs:
           done
           echo "Added $added package(s)"
 
-      - name: Rebuild and sign the metadata
+      - name: Rebuild the metadata
         run: |
           set -euo pipefail
           /tmp/keep-lock
           rm -rf "$WORK/repodata"
           createrepo_c --quiet "$WORK"
+          echo "Indexed $(find "$WORK" -name '*.rpm' | wc -l) packages"
+
+      # An app whose entry can't be built is left out with a warning: the
+      # packages still install without it, so it isn't worth failing for.
+      - name: Add the app catalogue
+        run: |
+          set -euo pipefail
+          /tmp/keep-lock
+          apps=/tmp/apps
+          mkdir -p "$apps"
+          # The newest version of each package, whichever architecture has it.
+          dnf repoquery -q --repofrompath="work,file://$WORK" --repo=work \
+            --setopt=work.gpgcheck=0 --setopt=work.repo_gpgcheck=0 \
+            --setopt=ignorearch=1 --latest-limit=1 --qf '%{name}\t%{evr}\t%{arch}\t%{location}\n' \
+            | awk -F'\t' 'NF == 4 && $3 != "src"' | sort -t$'\t' -k1,1 -k2,2V \
+            | awk -F'\t' '{ newest[$1] = $4 } END { for (n in newest) print n "\t" newest[n] }' \
+            | sort > "$apps/newest"
+
+          while IFS=$'\t' read -r name url; do
+            pkg=${url#file://}
+            grep -qE '^/usr/share/metainfo/[^/]+\.xml$' <<< "$(rpm -qpl "$pkg" 2>/dev/null)" || continue
+            dir="$apps/$name"
+            mkdir -p "$dir/root"
+            if ! (cd "$dir/root" && rpm2cpio "$pkg" | cpio -idm --quiet) \
+              || ! appstreamcli compose --no-net --no-color --print-report=full --origin=catalogue \
+                --icon-policy=64x64=cached,128x128=cached \
+                --result-root="$dir" --data-dir="$dir/data" --icons-dir="$apps/icons" \
+                "$dir/root" < /dev/null > "$dir/log" 2>&1; then
+              cat "$dir/log" || true
+              echo "::warning title=App catalogue::No entry for $name: its AppStream data could not be processed (see the log)."
+              continue
+            fi
+            # compose reads a directory, so it can't know the package; software
+            # centers need its name to connect the entry to it.
+            zcat "$dir/data/catalogue.xml.gz" \
+              | sed -n '/^  <component[ >]/,/^  <\/component>/p' \
+              | sed "s|^  <component[^s].*\$|&\n    <pkgname>$name</pkgname>|" >> "$apps/components"
+            echo "Added: $name (${pkg##*/})"
+          done < "$apps/newest"
+
+          if [[ ! -s "$apps/components" ]]; then
+            echo "No package has AppStream data; no catalogue to publish"
+            exit 0
+          fi
+          { echo '<?xml version="1.0" encoding="utf-8"?>'
+            echo '<components version="1.0" origin="catalogue">'
+            cat "$apps/components"
+            echo '</components>'
+          } > "$apps/appstream.xml"
+          # Left as they are: clients choose how to unpack these by file name.
+          modifyrepo_c --no-compress --mdtype=appstream "$apps/appstream.xml" "$WORK/repodata"
+          for dir in "$apps"/icons/*/; do
+            [[ -d "$dir" ]] || continue
+            size=$(basename "$dir")
+            tar -C "$dir" --sort=name --owner=0 --group=0 -czf "$apps/appstream-icons-$size.tar.gz" .
+            modifyrepo_c --no-compress --mdtype="appstream-icons-$size" \
+              "$apps/appstream-icons-$size.tar.gz" "$WORK/repodata"
+          done
+
+      - name: Sign the metadata
+        run: |
+          set -euo pipefail
+          /tmp/keep-lock
           gpg --batch --yes --quiet \
             --pinentry-mode loopback --passphrase-file "$GNUPGHOME/passphrase" \
             --local-user "$GPG_KEY" \
             --detach-sign --armor "$WORK/repodata/repomd.xml"
-          echo "Indexed $(find "$WORK" -name '*.rpm' | wc -l) packages"
 
       # Ordered so clients see the old repository or the new one: packages
       # and data files first (new names, nothing deleted), then repomd.xml
