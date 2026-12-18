@@ -1,0 +1,65 @@
+# Determine Runner - Composite Action
+#
+# Decides what a job should run on. Shared by the reusable workflows here so
+# the rule lives in one place.
+#
+# The requested runner is used only when the run is trusted:
+#   - the repository belongs to one of `trusted-owners`, and
+#   - the run is not a pull request from a fork.
+# Anything else gets ubuntu-latest, so code from outside never reaches a
+# self-hosted runner.
+#
+# Run it in a job that is itself on a GitHub-hosted runner, and feed the
+# output to the jobs that follow:
+#
+#   jobs:
+#     Configure:
+#       runs-on: ubuntu-latest
+#       outputs:
+#         runner: ${{ steps.runner.outputs.runner }}
+#       steps:
+#         - name: Determine Runner
+#           id: runner
+#           uses: gesslar/Maint/.github/actions/determine-runner@main
+#           with:
+#             runner: ${{ vars.RUNNER || inputs.runner }}
+#
+#     Build:
+#       needs: Configure
+#       runs-on: ${{ fromJSON(needs.Configure.outputs.runner) }}
+
+name: Determine Runner
+description: Pick a self-hosted runner for trusted runs and a GitHub-hosted one otherwise.
+
+inputs:
+  runner:
+    description: >-
+      The runner to use when the run is trusted, as JSON: a quoted label such
+      as '"ubuntu-latest"', or a list of labels such as
+      '["self-hosted","ubuntu"]'.
+    required: false
+    default: '"ubuntu-latest"'
+  trusted-owners:
+    description: JSON list of repository owners whose runs may use the requested runner.
+    required: false
+    default: '["gesslar","gesslar-dev"]'
+
+outputs:
+  runner:
+    description: The runner to use, as JSON. Pass it through fromJSON() in runs-on.
+    value: ${{ steps.pick.outputs.runner }}
+
+runs:
+  using: composite
+  steps:
+    - id: pick
+      shell: bash
+      env:
+        RUNNER: ${{ inputs.runner }}
+        TRUSTED: ${{ contains(fromJSON(inputs.trusted-owners), github.repository_owner) && (!startsWith(github.event_name, 'pull_request') || github.event.pull_request.head.repo.full_name == github.repository) }}
+      run: |
+        if [ "$TRUSTED" != "true" ] || [ -z "$RUNNER" ]; then
+          RUNNER='"ubuntu-latest"'
+        fi
+        echo "runner=${RUNNER}" >> "$GITHUB_OUTPUT"
+        echo "Runner: ${RUNNER} (trusted run: ${TRUSTED})"
