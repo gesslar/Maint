@@ -235,7 +235,7 @@ jobs:
             echo "::warning::SSH_KNOWN_HOSTS is not set; trusting the host key ssh-keyscan returns."
             ssh-keyscan -H "$SFTP_SERVER" > "$SSH_DIR/known_hosts" 2>/dev/null
           fi
-          echo "RSYNC_RSH=ssh -i $SSH_DIR/id_deploy -o IdentitiesOnly=yes -o UserKnownHostsFile=$SSH_DIR/known_hosts -o StrictHostKeyChecking=yes" >> "$GITHUB_ENV"
+          echo "RSYNC_RSH=ssh -i $SSH_DIR/id_deploy -o IdentitiesOnly=yes -o UserKnownHostsFile=$SSH_DIR/known_hosts -o StrictHostKeyChecking=yes -o ConnectTimeout=20" >> "$GITHUB_ENV"
 
       # The server holds the only copy, and the upload below uses --delete:
       # two publishes to the same repository overlapping (from any calling
@@ -258,12 +258,14 @@ jobs:
           LOCK="${LOCK_DIR:-${SFTP_TARGET_DIR%/}.publish-lock}"
           echo "LOCK=$LOCK" >> "$GITHUB_ENV"
           # One remote call decides: 0 = locked; 2 = the lock can't be created
-          # at all (parent not writable); anything else = held by another run.
+          # at all (parent not writable); 255 = ssh itself failed, so the
+          # server was never asked; anything else = held by another run.
           # Deciding from the parent's permissions, not from whether the lock
           # still exists, keeps a lock released mid-check from looking fatal.
           try_lock="mkdir '$LOCK' 2>/dev/null && { echo '$OWNER' > '$LOCK/owner'; exit 0; }
                     p=\"\$(dirname '$LOCK')\"; [ -w \"\$p\" ] && [ -x \"\$p\" ] || exit 2
                     exit 1"
+          unreachable=0
           for attempt in $(seq 1 90); do
             rc=0
             $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" "$try_lock" || rc=$?
@@ -286,6 +288,19 @@ jobs:
               echo "::error::Cannot create the lock $LOCK on the server. The login needs write and search access to its parent; or set lock_dir."
               exit 1
             fi
+            # No connection says nothing about the lock: don't report it as
+            # held, and give up after 5 tries in a row.
+            if [[ $rc -eq 255 ]]; then
+              unreachable=$((unreachable + 1))
+              if [[ $unreachable -ge 5 ]]; then
+                echo "::error::Could not reach the server over SSH, 5 tries in a row; the lock was never checked."
+                exit 1
+              fi
+              echo "No SSH connection to the server; trying again ($unreachable)"
+              sleep 20
+              continue
+            fi
+            unreachable=0
             $RSYNC_RSH "$SFTP_USERNAME@$SFTP_SERVER" \
               "[ -n \"\$(find '$LOCK' -maxdepth 0 -mmin +120 2>/dev/null)\" ] || exit 0
                if [ -f '$LOCK/owner' ]; then rm -rf '$LOCK'; else rmdir '$LOCK' 2>/dev/null; fi" || true
