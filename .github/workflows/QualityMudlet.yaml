@@ -26,6 +26,11 @@
 #     '"ubuntu-latest"', or a list of labels for a self-hosted runner such as
 #     '["self-hosted","ubuntu"]'.
 #
+#     A self-hosted runner must provide what the Test job uses without
+#     installing: git, Node.js with npm, and Docker that the job's user can
+#     run (the documented `npm test` starts the mudlet-busted container with
+#     the workspace mounted).
+#
 # REPOSITORY VARIABLES (optional, no commit needed):
 #   PERFORM_TESTING
 #     Overrides the perform_testing input if set. Configure in

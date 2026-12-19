@@ -61,5 +61,14 @@ runs:
         if [ "$TRUSTED" != "true" ] || [ -z "$RUNNER" ]; then
           RUNNER='"ubuntu-latest"'
         fi
+
+        # Compact to one line: the value may be written across several lines
+        # in a variable, and a step output must be a single line. This also
+        # rejects anything that is not a label or a list of labels.
+        if ! RUNNER=$(jq -ce 'if type == "string" or (type == "array" and length > 0 and all(type == "string")) then . else error("not a label or a list of labels") end' <<<"$RUNNER"); then
+          echo "::error::runner must be JSON: a quoted label such as '\"ubuntu-latest\"', or a list of labels such as '[\"self-hosted\",\"ubuntu\"]'."
+          exit 1
+        fi
+
         echo "runner=${RUNNER}" >> "$GITHUB_OUTPUT"
         echo "Runner: ${RUNNER} (trusted run: ${TRUSTED})"

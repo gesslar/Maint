@@ -27,6 +27,10 @@ name: Build Mudlet package and publish release
 #   runner such as '["self-hosted","ubuntu"]'. The RUNNER repository or
 #   organization variable overrides the input.
 #
+#   A self-hosted runner must provide what the build job uses without
+#   installing: git, jq, and curl (for Mupdate injection). Node.js comes from
+#   actions/setup-node, which needs a writable tool cache on the runner.
+#
 #   The determine-runner action only hands out the chosen runner when the
 #   run is trusted: the repository belongs to gesslar or gesslar-dev, and the
 #   pull request did not come from a fork. Anything else builds on
