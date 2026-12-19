@@ -21,6 +21,25 @@ name: Build Mudlet package and publish release
 #   user commands), see the project README at:
 #     https://github.com/gesslar/mupdate
 #
+# Runner:
+#   The build job runs on `runner`, given as JSON: a quoted label such as
+#   '"ubuntu-latest"' (the default), or a list of labels for a self-hosted
+#   runner such as '["self-hosted","ubuntu"]'. The RUNNER repository or
+#   organization variable overrides the input.
+#
+#   A self-hosted runner must provide what the build job uses without
+#   installing: git, jq, and curl (for Mupdate injection). Node.js comes from
+#   actions/setup-node, which needs a writable tool cache on the runner.
+#
+#   The determine-runner action only hands out the chosen runner when the
+#   run is trusted: the repository belongs to gesslar or gesslar-dev, and the
+#   pull request did not come from a fork. Anything else builds on
+#   ubuntu-latest.
+#
+#   The WaitForQuality job always runs on GitHub's runners. It only waits,
+#   and on a self-hosted runner it would hold the very machine the Quality
+#   jobs it waits for are queued behind.
+#
 # Legacy entry point:
 #   `ReleaseMuddyInjectMupdate.yaml` remains available as a thin alias
 #   that calls this workflow with `inject_mupdate: true`. Existing callers
@@ -47,11 +66,24 @@ on:
         description: "Download Updater.lua and splice it into scripts.json before building."
         type: boolean
         default: false
+      runner:
+        description: "What the build job runs on, as JSON: a quoted label or a list of labels."
+        type: string
+        default: '"ubuntu-latest"'
 
 jobs:
   WaitForQuality:
     runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.runner.outputs.runner }}
     steps:
+      - name: Determine Runner
+        id: runner
+        uses: gesslar/Maint/.github/actions/determine-runner@main
+        with:
+          # Repository variable wins, fall back to caller input.
+          runner: ${{ vars.RUNNER || inputs.runner }}
+
       - name: Resolve quality_check
         id: cfg
         run: |
@@ -72,7 +104,7 @@ jobs:
 
   BuildPackage:
     needs: WaitForQuality
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.WaitForQuality.outputs.runner) }}
     permissions:
       contents: write
 

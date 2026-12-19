@@ -21,10 +21,31 @@
 #   perform_testing (string, default: "yes")
 #     Whether to run the test job. Set to "no" to skip testing entirely.
 #
+#   runner (string, JSON, default: '"ubuntu-latest"')
+#     What the Test job runs on, as JSON: a quoted label such as
+#     '"ubuntu-latest"', or a list of labels for a self-hosted runner such as
+#     '["self-hosted","ubuntu"]'.
+#
+#     A self-hosted runner must provide what the Test job uses without
+#     installing: git, Node.js with npm, and Docker that the job's user can
+#     run (the documented `npm test` starts the mudlet-busted container with
+#     the workspace mounted).
+#
 # REPOSITORY VARIABLES (optional, no commit needed):
 #   PERFORM_TESTING
 #     Overrides the perform_testing input if set. Configure in
 #     Settings → Secrets and variables → Actions → Variables.
+#
+#   RUNNER
+#     Overrides the runner input if set, in the same JSON form. Set it on an
+#     organization to move every repository in it onto self-hosted runners.
+#
+# RUNNER GATE:
+#   The determine-runner action only hands out the chosen runner when the
+#   run is trusted: the repository belongs to gesslar or gesslar-dev, and the
+#   run is not a pull request from a fork. Anything else gets ubuntu-latest.
+#   The ConfigureWorkflow and Quality jobs always run on ubuntu-latest; they
+#   do no real work.
 #
 # EXAMPLE USAGE:
 #   name: Quality
@@ -51,6 +72,9 @@ on:
       perform_testing:
         type: string
         default: "yes"
+      runner:
+        type: string
+        default: '"ubuntu-latest"'
 
 jobs:
   ConfigureWorkflow:
@@ -58,8 +82,16 @@ jobs:
     permissions: {}
     outputs:
       perform_testing: ${{ steps.cfg.outputs.perform_testing }}
+      runner: ${{ steps.runner.outputs.runner }}
 
     steps:
+      - name: Determine Runner
+        id: runner
+        uses: gesslar/Maint/.github/actions/determine-runner@main
+        with:
+          # Repository variable wins, fall back to caller input.
+          runner: ${{ vars.RUNNER || inputs.runner }}
+
       - name: Configure
         id: cfg
         run: |
@@ -73,12 +105,13 @@ jobs:
           Quality (Mudlet) Workflow Configuration
           ═══════════════════════════════════════════════════════════════
           Perform Testing ......... ${{ steps.cfg.outputs.perform_testing }}
+          Runner .................. ${{ steps.runner.outputs.runner }}
           EOF
 
   Test:
     needs: ConfigureWorkflow
     if: ${{ needs.ConfigureWorkflow.outputs.perform_testing == 'yes' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.ConfigureWorkflow.outputs.runner) }}
     permissions:
       contents: read
 
