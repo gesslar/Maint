@@ -41,6 +41,11 @@
 #     Create at https://www.npmjs.com/settings/[username]/tokens
 #     Set in repository settings under Secrets and variables → Actions.
 #
+# OUTPUTS:
+#   github_release
+#     Result of CreateGitHubRelease (success, skipped, failure, or cancelled).
+#     Check for 'success' before attaching assets to a new release.
+#
 # EXAMPLE USAGE:
 #   jobs:
 #     release:
@@ -56,6 +61,10 @@ name: Release (Reusable)
 
 on:
   workflow_call:
+    outputs:
+      github_release:
+        description: "Result of the CreateGitHubRelease job"
+        value: ${{ jobs.CreateGitHubRelease.result }}
     inputs:
       package_manager:
         type: string
