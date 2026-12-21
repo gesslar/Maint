@@ -18,10 +18,16 @@ root `package.json` before triggering the workflow. Changes made only in an earl
 job's workspace won't carry over. The caller handles quality checks, tags and
 GitHub releases.
 
-Set `engines.node` and commit the lockfile. The optional `package_manager` input
+The optional `package_manager` input
 defaults to `auto`, which selects pnpm for `packageManager: "pnpm@x.y.z"` and npm
 otherwise. The repository variable `PACKAGE_MANAGER` overrides the input.
 
-The workflow installs dependencies, checks the package version against npm and
+For a documentation or stub package, you can omit `engines.node` and the npm
+lockfile. The workflow uses the latest Node.js LTS when `engines.node` is absent.
+It runs `npm ci` only when the repository root contains `package-lock.json` or
+`npm-shrinkwrap.json`. Without either file, it skips npm caching and dependency
+installation. pnpm still uses `pnpm install --frozen-lockfile`.
+
+The workflow checks the package version against npm and
 publishes with public access using the supplied npm token. It skips versions
 already on npm and compares new versions with the latest published version.
