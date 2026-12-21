@@ -143,6 +143,11 @@ jobs:
             echo "::notice title=Version Check::Skipping NPM publish: version ${NEW_VERSION} is not greater than NPM version ${NPM_VERSION}."
           fi
 
+      - name: Verify npm authentication
+        env:
+          TOKEN: ${{ secrets.NPM_GITHUB_CD_ACCESS_TOKEN }}
+        run: npm whoami --//registry.npmjs.org/:_authToken="${TOKEN}"
+
       - name: Ship it
         if: steps.check_npm_version.outputs.should_publish == 'true'
         env:
