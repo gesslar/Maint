@@ -144,6 +144,7 @@ jobs:
           fi
 
       - name: Verify npm authentication
+        if: steps.check_npm_version.outputs.should_publish == 'true'
         env:
           TOKEN: ${{ secrets.NPM_GITHUB_CD_ACCESS_TOKEN }}
         run: npm whoami --//registry.npmjs.org/:_authToken="${TOKEN}"
