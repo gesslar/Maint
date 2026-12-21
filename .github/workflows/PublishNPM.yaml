@@ -1,0 +1,141 @@
+# Publish the checked-out package to npm. The caller controls release timing.
+name: Publish NPM (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      package_manager:
+        description: "Package manager (auto, npm, or pnpm). PACKAGE_MANAGER takes precedence."
+        type: string
+        default: "auto"
+    secrets:
+      NPM_GITHUB_CD_ACCESS_TOKEN:
+        required: true
+
+jobs:
+  PublishNPM:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Read package configuration
+        id: config
+        env:
+          PACKAGE_MANAGER: ${{ vars.PACKAGE_MANAGER || inputs.package_manager }}
+        run: |
+          set -euo pipefail
+          VERSION=$(jq -er '.version' package.json)
+          NODE_RAW=$(jq -r '.engines.node // empty' package.json)
+          if [[ ! "$NODE_RAW" =~ ([0-9]+) ]]; then
+            echo "::error::A valid engines.node is required in package.json."
+            exit 1
+          fi
+          echo "node_version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+          PM_VERSION=""
+          if [[ "$PACKAGE_MANAGER" == "auto" ]]; then
+            PACKAGE_MANAGER=npm
+            PM=$(jq -r '.packageManager // empty' package.json)
+            if [[ "$PM" =~ ^pnpm@([0-9]+[.][0-9]+[.][0-9]+)$ ]]; then
+              PACKAGE_MANAGER=pnpm
+              PM_VERSION="${BASH_REMATCH[1]}"
+            fi
+          fi
+
+          case "$PACKAGE_MANAGER" in
+            pnpm) echo "pm_install_cmd=pnpm install --frozen-lockfile" >> "$GITHUB_OUTPUT" ;;
+            npm) echo "pm_install_cmd=npm ci" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Expected auto, npm, or pnpm." ; exit 1 ;;
+          esac
+          echo "package_manager=${PACKAGE_MANAGER}" >> "$GITHUB_OUTPUT"
+          echo "pm_version=${PM_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Install pnpm
+        if: ${{ steps.config.outputs.package_manager == 'pnpm' }}
+        uses: pnpm/action-setup@v6.1.1
+        with:
+          version: ${{ steps.config.outputs.pm_version }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ steps.config.outputs.node_version }}
+          cache: ${{ steps.config.outputs.package_manager }}
+
+      - name: Install dependencies
+        run: ${{ steps.config.outputs.pm_install_cmd }}
+
+      - name: Check NPM version and compare
+        id: check_npm_version
+        run: |
+          set -euo pipefail
+
+          NEW_VERSION="${{ steps.config.outputs.version }}"
+          PACKAGE_NAME=$(jq -r .name package.json)
+
+          echo "Checking NPM for package: ${PACKAGE_NAME}"
+          echo "New version to publish: ${NEW_VERSION}"
+
+          # Check if the exact version already exists on NPM
+          if npm view "${PACKAGE_NAME}@${NEW_VERSION}" version >/dev/null 2>&1; then
+            NPM_VERSION=$(npm view "${PACKAGE_NAME}" version)
+            echo "Version ${NEW_VERSION} already exists on NPM (latest: ${NPM_VERSION})"
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            echo "npm_version=${NPM_VERSION}" >> "$GITHUB_OUTPUT"
+            echo "version_exists=true" >> "$GITHUB_OUTPUT"
+          else
+            # Get the latest version from NPM
+            if NPM_VERSION=$(npm view "${PACKAGE_NAME}" version 2>/dev/null); then
+              echo "Current NPM version: ${NPM_VERSION}"
+
+              # Use npm's bundled semver even when the project doesn't depend on it.
+              COMPARE_RESULT=$(node -e "
+                const { createRequire } = require('node:module');
+                const semver = createRequire(process.argv[1])('semver');
+                console.log(semver.gt(process.argv[2], process.argv[3]) ? 'greater' : 'not-greater');
+              " "$(realpath "$(type -P npm)")" "${NEW_VERSION}" "${NPM_VERSION}")
+
+              if [ "$COMPARE_RESULT" = "greater" ]; then
+                echo "New version ${NEW_VERSION} is greater than NPM version ${NPM_VERSION}"
+                echo "should_publish=true" >> "$GITHUB_OUTPUT"
+                echo "npm_version=${NPM_VERSION}" >> "$GITHUB_OUTPUT"
+                echo "version_exists=false" >> "$GITHUB_OUTPUT"
+              else
+                echo "New version ${NEW_VERSION} is not greater than NPM version ${NPM_VERSION}"
+                echo "should_publish=false" >> "$GITHUB_OUTPUT"
+                echo "npm_version=${NPM_VERSION}" >> "$GITHUB_OUTPUT"
+                echo "version_exists=false" >> "$GITHUB_OUTPUT"
+              fi
+            else
+              # Package doesn't exist on NPM yet, proceed with publish
+              echo "Package not found on NPM, proceeding with publish"
+              echo "should_publish=true" >> "$GITHUB_OUTPUT"
+              echo "npm_version=" >> "$GITHUB_OUTPUT"
+              echo "version_exists=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Skip publish annotation
+        if: steps.check_npm_version.outputs.should_publish == 'false'
+        run: |
+          NEW_VERSION="${{ steps.config.outputs.version }}"
+          NPM_VERSION="${{ steps.check_npm_version.outputs.npm_version }}"
+          VERSION_EXISTS="${{ steps.check_npm_version.outputs.version_exists }}"
+
+          if [ "$VERSION_EXISTS" = "true" ]; then
+            echo "::notice title=Version Check::Skipping NPM publish: version ${NEW_VERSION} already exists on NPM (latest: ${NPM_VERSION})."
+          else
+            echo "::notice title=Version Check::Skipping NPM publish: version ${NEW_VERSION} is not greater than NPM version ${NPM_VERSION}."
+          fi
+
+      - name: Ship it
+        if: steps.check_npm_version.outputs.should_publish == 'true'
+        env:
+          TOKEN: ${{ secrets.NPM_GITHUB_CD_ACCESS_TOKEN }}
+        run: |
+          ${{ steps.config.outputs.package_manager }} publish --access public --//registry.npmjs.org/:_authToken="${TOKEN}"

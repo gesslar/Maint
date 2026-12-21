@@ -47,6 +47,7 @@ and repository-variable overrides.
 - [Release Muddy Inject Mupdate](docs/Release-Muddy-Inject-Mupdate.md) — legacy Mudlet + Mupdate alias
 - [Release Docusaurus](docs/Release-Docusaurus.md) — build a Docusaurus site, deploy via rsync/SSH
 - [Release Starlight](docs/Release-Starlight.md) — build a Starlight site, deploy via rsync/SSH
+- [Publish NPM](docs/Publish-NPM.md) — publish to npm from an existing release workflow
 - [Publish RPM](docs/Publish-Rpm.md) — add a release's `.rpm` files to a signed, self-hosted dnf repo
 - [Publish Deb](docs/Publish-Deb.md) — add a release's `.deb` files to a signed, self-hosted APT repo
 - [Publish Flatpak](docs/Publish-Flatpak.md) — add a release's `.flatpak` bundles to a signed, self-hosted Flatpak repo

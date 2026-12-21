@@ -2,6 +2,7 @@
 
 Publishes a Node.js package to **npm** and creates a matching **GitHub Release** when a PR
 is merged. This is the standard CD pipeline for npm packages.
+If your workflow already creates a GitHub release, use [Publish NPM](Publish-NPM.md) directly.
 
 ## What it does
 
