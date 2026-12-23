@@ -9,7 +9,8 @@ Release pipelines wait on by default.
 1. Detects your package manager (`npm` or `pnpm`) and required Node version from
    `package.json`.
 2. **Lint** job — runs `<pm> run lint` on Ubuntu (skippable).
-3. **Test** job — runs `<pm> test` across every OS × Node-version combination (skippable).
+3. **Test** job — runs `<pm> test` on Ubuntu with Node 24 and 26, and on Windows and macOS
+   with Node 24 only (skippable).
 4. A final `Quality` sentinel job that succeeds only if lint and test all passed (or were
    skipped). This is the job downstream Release workflows wait for.
 
@@ -45,14 +46,11 @@ workflows wait for. See [Overview](README.md) → *Quality → Release gating*.
 | `package_manager` | `auto` | `auto` (detect from `package.json`), `npm`, or `pnpm`. |
 | `perform_linting` | `yes` | `no` to skip the lint job. |
 | `perform_testing` | `yes` | `no` to skip the test job. |
-| `disabled_test_runners` | `""` | Comma-separated OS to exclude: `ubuntu`, `windows`, `macos`. |
-| `disabled_node_versions` | `""` | Comma-separated Node majors to exclude, e.g. `24,26`. |
 
 ## Repository variable overrides
 
-`PACKAGE_MANAGER`, `PERFORM_LINTING`, `PERFORM_TESTING`, `DISABLED_TEST_RUNNERS`,
-`DISABLED_NODE_VERSIONS`. The first three override the input; the last two are **combined**
-with the input (both sets of exclusions apply).
+`PACKAGE_MANAGER`, `PERFORM_LINTING`, `PERFORM_TESTING`. Each overrides the input of the
+same name.
 
 ## Example with options
 
@@ -61,6 +59,6 @@ jobs:
   Quality:
     uses: gesslar/Maint/.github/workflows/Quality.yaml@main
     with:
-      disabled_test_runners: "windows"
-      disabled_node_versions: "24"
+      package_manager: "pnpm"
+      perform_linting: "no"
 ```

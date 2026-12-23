@@ -1,7 +1,8 @@
 # Quality - Reusable Workflow
 #
 # This workflow performs linting and testing on your code across multiple operating
-# systems and Node.js versions.
+# systems and Node.js versions. Ubuntu tests every Node.js version; Windows and
+# macOS test Node.js 24 only.
 #
 # INPUTS:
 #   package_manager (string, default: "auto")
@@ -13,16 +14,6 @@
 #
 #   perform_testing (string, default: "yes")
 #     Whether to run the test job. Set to "no" to skip testing.
-#
-#   disabled_test_runners (string, default: "")
-#     Comma-separated list of OS runners to exclude from testing.
-#     Examples: "windows", "macos", "windows,macos"
-#     Supported values: ubuntu, windows, macos
-#
-#   disabled_node_versions (string, default: "")
-#     Comma-separated list of Node.js versions to exclude from testing.
-#     Examples: "24", "24,26"
-#     Supported values: 24, 26
 #
 # REPOSITORY VARIABLES (optional, no commit needed):
 #   All inputs can be overridden by repository variables. Set these in your repository
@@ -37,19 +28,11 @@
 #   PERFORM_TESTING
 #     Overrides perform_testing input if set.
 #
-#   DISABLED_TEST_RUNNERS
-#     Combines with disabled_test_runners input (both applied if set).
-#
-#   DISABLED_NODE_VERSIONS
-#     Combines with disabled_node_versions input (both applied if set).
-#
 # EXAMPLE USAGE:
 #   jobs:
 #     quality:
 #       uses: ./.github/workflows/Quality.yaml
 #       with:
-#         disabled_test_runners: "windows"
-#         disabled_node_versions: "24"
 #         perform_linting: "yes"
 #         perform_testing: "yes"
 
@@ -67,14 +50,6 @@ on:
       perform_testing:
         type: string
         default: "yes"
-      disabled_test_runners:
-        type: string
-        default: ""
-        description: "Comma-separated list of OS runners to exclude (e.g., 'windows,macos')"
-      disabled_node_versions:
-        type: string
-        default: ""
-        description: "Comma-separated list of Node versions to exclude (e.g., '24,26')"
 
 jobs:
   ConfigureWorkflow:
@@ -87,8 +62,6 @@ jobs:
       pm_install_cmd: ${{ steps.cfg_pm.outputs.pm_install_cmd }}
       pm_version: ${{ steps.cfg_pm.outputs.pm_version }}
       node_version: ${{ steps.cfg_node.outputs.node_version }}
-      os_matrix: ${{ steps.cfg_os.outputs.os_matrix }}
-      node_version_matrix: ${{ steps.cfg_node_versions.outputs.node_version_matrix }}
 
     steps:
       - name: Configure Main
@@ -156,104 +129,6 @@ jobs:
 
           echo "node_version=${NODE_VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Configure OS Matrix
-        id: cfg_os
-        run: |
-          set -euo pipefail
-
-          ALL_OS=("ubuntu-latest" "windows-latest" "macos-latest")
-
-          # Combine input and repository variable
-          DISABLED_INPUT="${{ inputs.disabled_test_runners }}"
-          DISABLED_VAR="${{ vars.DISABLED_TEST_RUNNERS }}"
-
-          if [[ -n "$DISABLED_INPUT" && -n "$DISABLED_VAR" ]]; then
-            DISABLED="${DISABLED_INPUT},${DISABLED_VAR}"
-          elif [[ -n "$DISABLED_VAR" ]]; then
-            DISABLED="$DISABLED_VAR"
-          else
-            DISABLED="$DISABLED_INPUT"
-          fi
-
-          if [[ -z "$DISABLED" ]]; then
-            OS_LIST=("${ALL_OS[@]}")
-          else
-            IFS=',' read -ra DISABLED_ARRAY <<< "$DISABLED"
-            OS_LIST=()
-            for os in "${ALL_OS[@]}"; do
-              SKIP=false
-              for disabled in "${DISABLED_ARRAY[@]}"; do
-                disabled=$(echo "$disabled" | xargs)
-                if [[ "$os" == *"$disabled"* ]]; then
-                  SKIP=true
-                  break
-                fi
-              done
-              if [[ "$SKIP" == "false" ]]; then
-                OS_LIST+=("$os")
-              fi
-            done
-          fi
-
-          if [[ ${#OS_LIST[@]} -eq 0 ]]; then
-            echo "::error::All test runners have been disabled"
-            exit 1
-          fi
-
-          JSON=$(printf '%s\n' "${OS_LIST[@]}" | jq -R . | jq -s -c .)
-          echo "os_matrix=${JSON}" >> "$GITHUB_OUTPUT"
-          echo "os_list=${OS_LIST[*]}" >> "$GITHUB_OUTPUT"
-          echo "disabled_os=${DISABLED:-<none>}" >> "$GITHUB_OUTPUT"
-
-      - name: Configure Node Version Matrix
-        id: cfg_node_versions
-        run: |
-          set -euo pipefail
-
-          ALL_NODE_VERSIONS=("24.x" "26.x")
-
-          # Combine input and repository variable
-          DISABLED_INPUT="${{ inputs.disabled_node_versions }}"
-          DISABLED_VAR="${{ vars.DISABLED_NODE_VERSIONS }}"
-
-          if [[ -n "$DISABLED_INPUT" && -n "$DISABLED_VAR" ]]; then
-            DISABLED="${DISABLED_INPUT},${DISABLED_VAR}"
-          elif [[ -n "$DISABLED_VAR" ]]; then
-            DISABLED="$DISABLED_VAR"
-          else
-            DISABLED="$DISABLED_INPUT"
-          fi
-
-          if [[ -z "$DISABLED" ]]; then
-            NODE_LIST=("${ALL_NODE_VERSIONS[@]}")
-          else
-            IFS=',' read -ra DISABLED_ARRAY <<< "$DISABLED"
-            NODE_LIST=()
-            for node in "${ALL_NODE_VERSIONS[@]}"; do
-              SKIP=false
-              for disabled in "${DISABLED_ARRAY[@]}"; do
-                disabled=$(echo "$disabled" | xargs)
-                if [[ "$node" == *"$disabled"* ]]; then
-                  SKIP=true
-                  break
-                fi
-              done
-              if [[ "$SKIP" == "false" ]]; then
-                NODE_LIST+=("$node")
-              fi
-            done
-          fi
-
-          if [[ ${#NODE_LIST[@]} -eq 0 ]]; then
-            echo "::error::All Node versions have been disabled"
-            exit 1
-          fi
-
-          JSON=$(printf '%s\n' "${NODE_LIST[@]}" | jq -R . | jq -s -c .)
-          echo "node_version_matrix=${JSON}" >> "$GITHUB_OUTPUT"
-          echo "node_list=${NODE_LIST[*]}" >> "$GITHUB_OUTPUT"
-          echo "disabled_node=${DISABLED:-<none>}" >> "$GITHUB_OUTPUT"
-
       - name: Summary
         run: |
           cat <<'EOF'
@@ -263,10 +138,6 @@ jobs:
           Perform Linting ......... ${{ steps.cfg_main.outputs.perform_linting }}
           Perform Testing ......... ${{ steps.cfg_main.outputs.perform_testing }}
           Node Version (lint) ..... ${{ steps.cfg_node.outputs.node_version }}
-          OS Matrix ............... ${{ steps.cfg_os.outputs.os_list }}
-          Node Version Matrix ..... ${{ steps.cfg_node_versions.outputs.node_list }}
-          Disabled OS ............. ${{ steps.cfg_os.outputs.disabled_os }}
-          Disabled Node Versions .. ${{ steps.cfg_node_versions.outputs.disabled_node }}
           EOF
 
   Lint:
@@ -298,8 +169,16 @@ jobs:
     if: ${{ needs.ConfigureWorkflow.outputs.perform_testing == 'yes' }}
     strategy:
       matrix:
-        os: ${{ fromJSON(needs.ConfigureWorkflow.outputs.os_matrix) }}
-        node-version: ${{ fromJSON(needs.ConfigureWorkflow.outputs.node_version_matrix) }}
+        # Ubuntu tests every Node version; Windows and macOS test 24 only.
+        include:
+          - os: ubuntu-latest
+            node-version: 24.x
+          - os: ubuntu-latest
+            node-version: 26.x
+          - os: windows-latest
+            node-version: 24.x
+          - os: macos-latest
+            node-version: 24.x
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
