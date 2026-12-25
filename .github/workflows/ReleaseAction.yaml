@@ -204,14 +204,9 @@ jobs:
     steps:
       - name: Wait for Quality workflow
         if: ${{ inputs.quality_check != '' }}
-        uses: lewagon/wait-on-check-action@v1.9.1
+        uses: gesslar/Maint/.github/actions/wait-for-check@main
         with:
-          bundler-cache: "false"
-          ref: ${{ github.ref }}
           check-name: ${{ inputs.quality_check }}
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-          wait-interval: 10
-          checks-discovery-timeout: 300
 
   DetermineVersion:
     needs: WaitForQuality
