@@ -237,20 +237,30 @@ jobs:
             exit 1
           fi
 
+          MANIFEST=$(tar -xzOf "${tarballs[0]}" package/package.json)
+          PACKAGE="$(jq -r .name <<<"$MANIFEST")@$(jq -r .version <<<"$MANIFEST")"
+          ACCESS_URL="https://www.npmjs.com/package/$(jq -r .name <<<"$MANIFEST")/access"
+          # The workflow npm validates is the caller's, which is what this names.
+          WORKFLOW_FILE=$(basename "${GITHUB_WORKFLOW_REF%%@*}")
+          LOGS="$RUNNER_TEMP/npm-logs"
+
           args=(
             publish "${tarballs[0]}"
             --access public
             --ignore-scripts
             --registry=https://registry.npmjs.org
+            --logs-dir "$LOGS"
           )
 
-          # npm tries the OIDC exchange first whenever the job can mint an ID token,
-          # and falls back to the token when one is supplied.
+          # One publish covers both: npm tries the OIDC exchange first whenever the
+          # job can mint an ID token, and falls back to the token when one is supplied.
+          CAN_OIDC=false
           if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]]; then
-            echo "Publishing with npm Trusted Publishing (OIDC)."
+            CAN_OIDC=true
+            echo "Trying npm Trusted Publishing (OIDC) first."
           elif [[ -n "$TOKEN" ]]; then
             echo "Publishing with NPM_GITHUB_CD_ACCESS_TOKEN."
-            npm whoami --//registry.npmjs.org/:_authToken="${TOKEN}"
+            npm whoami --registry=https://registry.npmjs.org --//registry.npmjs.org/:_authToken="${TOKEN}"
           else
             echo "::error title=No npm credentials::Grant 'id-token: write' on the calling job (Trusted Publishing) or pass NPM_GITHUB_CD_ACCESS_TOKEN."
             exit 1
@@ -265,4 +275,58 @@ jobs:
             args+=(--tag "$TAG")
           fi
 
-          npm "${args[@]}"
+          PUBLISHED=true
+          npm "${args[@]}" || PUBLISHED=false
+
+          # npm only says which way it authenticated in its debug log.
+          OIDC_LOG=$(cat "$LOGS"/*-debug-*.log 2>/dev/null | sed -nE 's/^[0-9]+ (verbose|silly) oidc (.*)$/\2/p' || true)
+          USED_OIDC=false
+          if grep -q 'Successfully retrieved and set token' <<<"$OIDC_LOG"; then
+            USED_OIDC=true
+          fi
+
+          setup_help() {
+            echo
+            if [[ -n "$OIDC_LOG" ]]; then
+              echo "npm reported:"
+              echo
+              echo '```'
+              echo "$OIDC_LOG"
+              echo '```'
+              echo
+            fi
+            echo "Register this workflow as a trusted publisher at [${ACCESS_URL}](${ACCESS_URL}), using:"
+            echo
+            echo "| Setting | Value |"
+            echo "| --- | --- |"
+            echo "| Repository | \`${GITHUB_REPOSITORY}\` |"
+            echo "| Workflow filename | \`${WORKFLOW_FILE}\` |"
+          }
+
+          {
+            if [[ "$PUBLISHED" == true && "$USED_OIDC" == true ]]; then
+              echo "### ✅ Published \`${PACKAGE}\` with Trusted Publishing"
+            elif [[ "$PUBLISHED" == true && "$CAN_OIDC" == true ]]; then
+              echo "### ⚠️ Published \`${PACKAGE}\` with the npm token, not Trusted Publishing"
+              echo
+              echo "npm did not accept this run's Trusted Publishing request, so the publish fell back to \`NPM_GITHUB_CD_ACCESS_TOKEN\`."
+              setup_help
+            elif [[ "$PUBLISHED" == true ]]; then
+              echo "### Published \`${PACKAGE}\` with the npm token"
+            elif [[ "$CAN_OIDC" == true && "$USED_OIDC" == false ]]; then
+              echo "### ❌ \`${PACKAGE}\` was not published"
+              echo
+              if [[ -n "$TOKEN" ]]; then
+                echo "npm did not accept this run's Trusted Publishing request, and the fallback to \`NPM_GITHUB_CD_ACCESS_TOKEN\` failed too."
+              else
+                echo "npm did not accept this run's Trusted Publishing request, and no \`NPM_GITHUB_CD_ACCESS_TOKEN\` was supplied to fall back on."
+              fi
+              setup_help
+            else
+              echo "### ❌ \`${PACKAGE}\` was not published"
+              echo
+              echo "The publish itself failed. See the log of this step."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          [[ "$PUBLISHED" == true ]]
