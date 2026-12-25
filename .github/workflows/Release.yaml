@@ -35,9 +35,17 @@
 #   GIT_USER_EMAIL
 #     Overrides git_user_email input if set.
 #
-# SECRETS (required):
-#   NPM_GITHUB_CD_ACCESS_TOKEN
-#     npm authentication token for publishing packages.
+# NPM AUTHENTICATION (either, or both while migrating):
+#   Trusted Publishing (OIDC, no stored secret)
+#     Grant `id-token: write` on the calling job, alongside `contents: write`.
+#     On npmjs.com, under the package's Settings → Trusted Publisher, register your
+#     repository and the filename of YOUR workflow (the one that calls this), e.g.
+#     `Release.yaml`. npm validates the calling workflow, not this reusable one.
+#
+#   NPM_GITHUB_CD_ACCESS_TOKEN (secret, optional)
+#     npm authentication token for publishing packages. Used when the calling job
+#     has no `id-token: write`, and as the fallback when npm refuses the OIDC
+#     exchange (for example a package's first publish).
 #     Create at https://www.npmjs.com/settings/[username]/tokens
 #     Set in repository settings under Secrets and variables → Actions.
 #
@@ -54,8 +62,9 @@
 #         quality_check: "Quality / Quality"
 #         git_user_name: "github-actions"
 #         git_user_email: "github-actions@github.com"
-#       secrets:
-#         NPM_GITHUB_CD_ACCESS_TOKEN: ${{ secrets.NPM_GITHUB_CD_ACCESS_TOKEN }}
+#       permissions:
+#         contents: write
+#         id-token: write
 
 name: Release (Reusable)
 
@@ -81,11 +90,14 @@ on:
         default: "github-actions@github.com"
     secrets:
       NPM_GITHUB_CD_ACCESS_TOKEN:
-        required: true
+        required: false
 
 jobs:
   ConfigureWorkflow:
     runs-on: ubuntu-latest
+    # Explicit, so a caller's `id-token: write` reaches only the PublishNPM job.
+    permissions:
+      contents: read
 
     outputs:
       quality_check: ${{ steps.cfg_main.outputs.quality_check }}
@@ -191,6 +203,8 @@ jobs:
     needs: ConfigureWorkflow
     runs-on: ubuntu-latest
     if: ${{ github.event.pull_request.merged == true }}
+    permissions:
+      contents: read
     steps:
       - name: Wait for Quality workflow
         if: ${{ inputs.quality_check != '' }}
@@ -207,6 +221,8 @@ jobs:
     needs: WaitForQuality
     runs-on: ubuntu-latest
     if: ${{ github.event.pull_request.merged == true }}
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.version.outputs.VERSION }}
     steps:
@@ -346,6 +362,8 @@ jobs:
           --generate-notes
           "${{ env.ARTEFACT }}"
 
+  # No `permissions` block: PublishNPM inherits the caller's, so `id-token: write`
+  # reaches it when granted and callers that haven't granted it keep working by token.
   PublishNPM:
     needs: DetermineVersion
     if: ${{ needs.DetermineVersion.outputs.version != '🙅🏻‍♂️' }}

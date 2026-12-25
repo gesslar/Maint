@@ -21,7 +21,8 @@ On a merged PR into `main`:
 
 - `package.json` with `engines.node`, a valid `version`, and `lint`/`test` scripts (for the
   paired Quality workflow).
-- An npm token stored as the repository secret **`NPM_GITHUB_CD_ACCESS_TOKEN`**.
+- A way to authenticate with npm: [Trusted Publishing](#npm-authentication), an npm
+  token stored as the repository secret **`NPM_GITHUB_CD_ACCESS_TOKEN`**, or both.
 
 ## Simplest example
 
@@ -41,10 +42,25 @@ jobs:
     secrets: inherit
     permissions:
       contents: write
+      id-token: write
 ```
 
-`secrets: inherit` passes `NPM_GITHUB_CD_ACCESS_TOKEN` through. Pair this with a [Quality](Quality.md)
+`id-token: write` lets the publish job use Trusted Publishing, and `secrets: inherit` passes
+`NPM_GITHUB_CD_ACCESS_TOKEN` through if you have one. Pair this with a [Quality](Quality.md)
 workflow whose job is named `Quality`. **To release: bump the version in your PR and merge it.**
+
+## npm authentication
+
+**Trusted Publishing** needs no stored secret. Keep `id-token: write` on the job as above,
+then on npmjs.com open the package's **Settings → Trusted Publisher**, choose GitHub
+Actions, and enter your repository and the filename of **your** workflow file (here,
+`Release.yaml`). npm validates the calling workflow, so that is the name to register.
+
+**A token** works without any of that: leave `id-token: write` off and set
+`NPM_GITHUB_CD_ACCESS_TOKEN`. With both in place, npm tries Trusted Publishing first and
+falls back to the token, which covers a package's first publish.
+
+[Publish NPM](Publish-NPM.md) has the details, including which lifecycle scripts run.
 
 ## Inputs
 
@@ -59,7 +75,7 @@ workflow whose job is named `Quality`. **To release: bump the version in your PR
 
 | Secret | Required | Description |
 | --- | --- | --- |
-| `NPM_GITHUB_CD_ACCESS_TOKEN` | ✅ | npm auth token used to publish. |
+| `NPM_GITHUB_CD_ACCESS_TOKEN` | | npm auth token. Needed only when not using Trusted Publishing, or as its fallback. |
 
 ## Repository variable overrides
 

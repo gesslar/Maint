@@ -1,4 +1,17 @@
 # Publish the checked-out package to npm. The caller controls release timing.
+#
+# Two jobs, split on purpose:
+#   PackageNPM  builds the tarball with the project's own toolchain and no npm credentials.
+#   PublishNPM  publishes that tarball. It never checks out or runs project code.
+#
+# AUTHENTICATION (either, or both while migrating):
+#   Trusted Publishing (OIDC)
+#     Grant `id-token: write` on the calling job, and register the CALLING workflow's
+#     filename (not this one) as the package's trusted publisher on npmjs.com.
+#   Token
+#     Pass NPM_GITHUB_CD_ACCESS_TOKEN. Used when the calling job has no `id-token: write`,
+#     and as npm's fallback when the OIDC exchange is refused (for example a package's
+#     first publish, before a trusted publisher can be registered).
 name: Publish NPM (Reusable)
 
 on:
@@ -10,17 +23,22 @@ on:
         default: "auto"
     secrets:
       NPM_GITHUB_CD_ACCESS_TOKEN:
-        required: true
+        required: false
 
 jobs:
-  PublishNPM:
+  PackageNPM:
     runs-on: ubuntu-latest
     permissions:
       contents: read
 
+    outputs:
+      should_publish: ${{ steps.check_npm_version.outputs.should_publish }}
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Read package configuration
         id: config
@@ -75,10 +93,6 @@ jobs:
           node-version: ${{ steps.config.outputs.node_version }}
           package-manager-cache: false
           cache: ${{ steps.config.outputs.pm_install_cmd && steps.config.outputs.package_manager || '' }}
-
-      - name: Install dependencies
-        if: ${{ steps.config.outputs.pm_install_cmd != '' }}
-        run: ${{ steps.config.outputs.pm_install_cmd }}
 
       - name: Check NPM version and compare
         id: check_npm_version
@@ -143,15 +157,92 @@ jobs:
             echo "::notice title=Version Check::Skipping NPM publish: version ${NEW_VERSION} is not greater than NPM version ${NPM_VERSION}."
           fi
 
-      - name: Verify npm authentication
+      - name: Install dependencies
+        if: ${{ steps.check_npm_version.outputs.should_publish == 'true' && steps.config.outputs.pm_install_cmd != '' }}
+        run: ${{ steps.config.outputs.pm_install_cmd }}
+
+      - name: Build npm tarball
         if: steps.check_npm_version.outputs.should_publish == 'true'
         env:
-          TOKEN: ${{ secrets.NPM_GITHUB_CD_ACCESS_TOKEN }}
-        run: npm whoami --//registry.npmjs.org/:_authToken="${TOKEN}"
+          PM: ${{ steps.config.outputs.package_manager }}
+        # The publish job runs with --ignore-scripts, so the lifecycle scripts that
+        # `publish` would have run before packing run here instead: prepublishOnly
+        # explicitly, prepack and prepare as part of `pack`.
+        run: |
+          set -euo pipefail
+          "$PM" run --if-present prepublishOnly
+          mkdir -p "$RUNNER_TEMP/npm-tarball"
+          "$PM" pack --pack-destination "$RUNNER_TEMP/npm-tarball"
+
+      - name: Upload npm tarball
+        if: steps.check_npm_version.outputs.should_publish == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: npm-tarball
+          path: ${{ runner.temp }}/npm-tarball/*.tgz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+
+  PublishNPM:
+    needs: PackageNPM
+    if: needs.PackageNPM.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    # No `permissions` block, on purpose. A called workflow can only keep or reduce what
+    # the calling job grants, and requesting `id-token: write` here would fail every
+    # caller that hasn't granted it, before any job starts. Inheriting lets this job
+    # publish by OIDC when the caller grants `id-token: write` and by token otherwise.
+
+    steps:
+      # Trusted Publishing needs npm >= 11.5.1, whatever Node the package itself targets.
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Download npm tarball
+        uses: actions/download-artifact@v8
+        with:
+          name: npm-tarball
+          path: ${{ runner.temp }}/npm-tarball
 
       - name: Ship it
-        if: steps.check_npm_version.outputs.should_publish == 'true'
         env:
           TOKEN: ${{ secrets.NPM_GITHUB_CD_ACCESS_TOKEN }}
         run: |
-          ${{ steps.config.outputs.package_manager }} publish --access public --//registry.npmjs.org/:_authToken="${TOKEN}"
+          set -euo pipefail
+          shopt -s nullglob
+
+          tarballs=("$RUNNER_TEMP"/npm-tarball/*.tgz)
+          if (( ${#tarballs[@]} != 1 )); then
+            echo "::error::Expected exactly one npm tarball, found ${#tarballs[@]}."
+            exit 1
+          fi
+
+          args=(
+            publish "${tarballs[0]}"
+            --access public
+            --ignore-scripts
+            --registry=https://registry.npmjs.org
+          )
+
+          # npm tries the OIDC exchange first whenever the job can mint an ID token,
+          # and falls back to the token when one is supplied.
+          if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]]; then
+            echo "Publishing with npm Trusted Publishing (OIDC)."
+          elif [[ -n "$TOKEN" ]]; then
+            echo "Publishing with NPM_GITHUB_CD_ACCESS_TOKEN."
+            npm whoami --//registry.npmjs.org/:_authToken="${TOKEN}"
+          else
+            echo "::error title=No npm credentials::Grant 'id-token: write' on the calling job (Trusted Publishing) or pass NPM_GITHUB_CD_ACCESS_TOKEN."
+            exit 1
+          fi
+
+          if [[ -n "$TOKEN" ]]; then
+            args+=("--//registry.npmjs.org/:_authToken=${TOKEN}")
+          fi
+
+          npm "${args[@]}"
