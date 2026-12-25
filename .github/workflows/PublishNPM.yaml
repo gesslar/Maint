@@ -33,6 +33,7 @@ jobs:
 
     outputs:
       should_publish: ${{ steps.check_npm_version.outputs.should_publish }}
+      tag: ${{ steps.tag.outputs.tag }}
 
     steps:
       - name: Checkout code
@@ -174,6 +175,19 @@ jobs:
           mkdir -p "$RUNNER_TEMP/npm-tarball"
           "$PM" pack --pack-destination "$RUNNER_TEMP/npm-tarball"
 
+      - name: Read publish tag
+        id: tag
+        if: steps.check_npm_version.outputs.should_publish == 'true'
+        # The publish job sees only the tarball, so a dist-tag set in the project's
+        # .npmrc is read here. publishConfig.tag travels inside the tarball and wins.
+        run: |
+          set -euo pipefail
+          TAG=""
+          if ! jq -e '.publishConfig.tag' package.json >/dev/null; then
+            TAG=$(npm config get tag)
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
       - name: Upload npm tarball
         if: steps.check_npm_version.outputs.should_publish == 'true'
         uses: actions/upload-artifact@v7
@@ -212,6 +226,7 @@ jobs:
       - name: Ship it
         env:
           TOKEN: ${{ secrets.NPM_GITHUB_CD_ACCESS_TOKEN }}
+          TAG: ${{ needs.PackageNPM.outputs.tag }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -243,6 +258,11 @@ jobs:
 
           if [[ -n "$TOKEN" ]]; then
             args+=("--//registry.npmjs.org/:_authToken=${TOKEN}")
+          fi
+
+          if [[ -n "${TAG:-}" && "$TAG" != "latest" ]]; then
+            echo "Publishing under dist-tag '${TAG}'."
+            args+=(--tag "$TAG")
           fi
 
           npm "${args[@]}"
