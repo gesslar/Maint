@@ -250,7 +250,7 @@ jobs:
             echo "Publishing with npm Trusted Publishing (OIDC)."
           elif [[ -n "$TOKEN" ]]; then
             echo "Publishing with NPM_GITHUB_CD_ACCESS_TOKEN."
-            npm whoami --//registry.npmjs.org/:_authToken="${TOKEN}"
+            npm whoami --registry=https://registry.npmjs.org --//registry.npmjs.org/:_authToken="${TOKEN}"
           else
             echo "::error title=No npm credentials::Grant 'id-token: write' on the calling job (Trusted Publishing) or pass NPM_GITHUB_CD_ACCESS_TOKEN."
             exit 1
