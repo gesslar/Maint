@@ -1,0 +1,124 @@
+# Wait For Check - Composite Action
+#
+# Waits for a named check on a ref to finish, and fails unless it concluded
+# `success` or `skipped`. Shared by the release workflows here, which use it to
+# hold a release until the Quality check has passed.
+#
+# It is plain bash and `gh`, both already on GitHub-hosted runners, so the job
+# that runs it runs no third-party code.
+#
+# The check name is the one GitHub shows, e.g. `Quality / Quality` for a job
+# named Quality inside a called workflow whose calling job is named Quality.
+#
+#   steps:
+#     - name: Wait for Quality workflow
+#       uses: gesslar/Maint/.github/actions/wait-for-check@main
+#       with:
+#         check-name: "Quality / Quality"
+#
+# Reading checks in a private repository needs `checks: read` on the job.
+
+name: Wait For Check
+description: Wait for a named check on a ref to finish, and fail unless it passed.
+
+inputs:
+  check-name:
+    description: Name of the check to wait for, as GitHub displays it.
+    required: true
+  ref:
+    description: Branch, tag or commit SHA the check runs against.
+    required: false
+    default: ${{ github.ref }}
+  token:
+    description: Token used to read check runs.
+    required: false
+    default: ${{ github.token }}
+  interval:
+    description: Seconds between polls.
+    required: false
+    default: "10"
+  discovery-timeout:
+    description: >-
+      Seconds to wait for the check to appear before giving up. A check that
+      depends on other jobs does not exist until they finish, so this has to
+      outlast them. The default is 900 for hosted macOS runners, which time
+      out after 15 minutes, plus 100 to spare.
+    required: false
+    default: "1000"
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        CHECK_NAME: ${{ inputs.check-name }}
+        REF: ${{ inputs.ref }}
+        INTERVAL: ${{ inputs.interval }}
+        DISCOVERY_TIMEOUT: ${{ inputs.discovery-timeout }}
+      run: |
+        set -euo pipefail
+
+        if [[ -z "$CHECK_NAME" ]]; then
+          echo "::error::check-name is required."
+          exit 1
+        fi
+        if [[ ! "$INTERVAL" =~ ^[1-9][0-9]*$ || ! "$DISCOVERY_TIMEOUT" =~ ^[0-9]+$ ]]; then
+          echo "::error::interval and discovery-timeout must be whole numbers of seconds."
+          exit 1
+        fi
+
+        echo "Waiting for '${CHECK_NAME}' on ${REF} in ${GITHUB_REPOSITORY}."
+
+        MAX_ERRORS=5
+        errors=0
+        last=""
+
+        while :; do
+          # filter=latest gives the newest run of the check per check suite.
+          if runs=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/commits/${REF}/check-runs" \
+              -f check_name="$CHECK_NAME" -f filter=latest -F per_page=100 \
+              --jq '[.check_runs[] | {status, conclusion, html_url}]' 2>&1); then
+            errors=0
+          else
+            errors=$(( errors + 1 ))
+            if (( errors >= MAX_ERRORS )); then
+              echo "::error::Reading check runs failed ${errors} times in a row: ${runs}"
+              exit 1
+            fi
+            echo "Reading check runs failed (${errors}/${MAX_ERRORS}), retrying: ${runs}"
+            sleep "$INTERVAL"
+            continue
+          fi
+
+          total=$(jq 'length' <<<"$runs")
+          pending=$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")
+
+          if (( total == 0 )); then
+            if (( SECONDS >= DISCOVERY_TIMEOUT )); then
+              echo "::error::'${CHECK_NAME}' did not appear on ${REF} within ${DISCOVERY_TIMEOUT} seconds."
+              exit 1
+            fi
+            state="not there yet"
+          elif (( pending > 0 )); then
+            state=$(jq -r '[.[] | select(.status != "completed") | .status] | unique | join(", ")' <<<"$runs")
+          else
+            break
+          fi
+
+          if [[ "$state" != "$last" ]]; then
+            echo "'${CHECK_NAME}': ${state} (${SECONDS}s)"
+            last="$state"
+          fi
+          sleep "$INTERVAL"
+        done
+
+        jq -r '.[] | "\(.conclusion): \(.html_url)"' <<<"$runs"
+
+        failed=$(jq -r '[.[] | select(.conclusion != "success" and .conclusion != "skipped") | .conclusion] | unique | join(", ")' <<<"$runs")
+        if [[ -n "$failed" ]]; then
+          echo "::error::'${CHECK_NAME}' concluded ${failed}."
+          exit 1
+        fi
+
+        echo "'${CHECK_NAME}' passed after ${SECONDS}s."
