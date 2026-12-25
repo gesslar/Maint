@@ -203,8 +203,9 @@ jobs:
     needs: ConfigureWorkflow
     runs-on: ubuntu-latest
     if: ${{ github.event.pull_request.merged == true }}
-    permissions:
-      contents: read
+    # No `permissions` block: reading checks in a private repository needs
+    # `checks: read`, which this job can only get by inheriting it from the caller.
+    # Requesting it here would fail every caller that grants only `contents: write`.
     steps:
       - name: Wait for Quality workflow
         if: ${{ inputs.quality_check != '' }}
