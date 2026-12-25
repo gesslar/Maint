@@ -40,10 +40,10 @@
 #     Path to the built action output that gets committed back to the repository.
 #
 # REPOSITORY VARIABLES (optional, no commit needed):
-#   All inputs can be overridden by repository variables. Set these in your repository
+#   These inputs can be overridden by repository variables. Set these in your repository
 #   settings under Settings → Secrets and variables → Actions → Variables tab.
 #
-#   PACKAGE_MANAGER, QUALITY_CHECK, GIT_USER_NAME, GIT_USER_EMAIL, BUILD_COMMAND, DIST_PATH
+#   PACKAGE_MANAGER, GIT_USER_NAME, GIT_USER_EMAIL, BUILD_COMMAND, DIST_PATH
 #
 # EXAMPLE USAGE:
 #   on:
@@ -91,7 +91,6 @@ jobs:
     runs-on: ubuntu-latest
 
     outputs:
-      quality_check: ${{ steps.cfg_main.outputs.quality_check }}
       git_user_name: ${{ steps.cfg_main.outputs.git_user_name }}
       git_user_email: ${{ steps.cfg_main.outputs.git_user_email }}
       build_command: ${{ steps.cfg_main.outputs.build_command }}
@@ -106,7 +105,6 @@ jobs:
         id: cfg_main
         run: |+
           # Check repository variables, fall back to inputs
-          QUALITY_CHECK="${{ vars.QUALITY_CHECK || inputs.quality_check }}"
           PACKAGE_MANAGER="${{ vars.PACKAGE_MANAGER || inputs.package_manager }}"
           GIT_USER_NAME="${{ vars.GIT_USER_NAME || inputs.git_user_name }}"
           GIT_USER_EMAIL="${{ vars.GIT_USER_EMAIL || inputs.git_user_email }}"
@@ -114,7 +112,6 @@ jobs:
           DIST_PATH="${{ vars.DIST_PATH || inputs.dist_path }}"
 
           # Apply configuration
-          echo "quality_check=${QUALITY_CHECK}" >> "$GITHUB_OUTPUT"
           echo "git_user_name=${GIT_USER_NAME}" >> "$GITHUB_OUTPUT"
           echo "git_user_email=${GIT_USER_EMAIL}" >> "$GITHUB_OUTPUT"
           echo "package_manager=${PACKAGE_MANAGER}" >> "$GITHUB_OUTPUT"

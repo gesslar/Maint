@@ -25,11 +25,8 @@
 #     Example: '["my-extension", "checksums"]'
 #
 # REPOSITORY VARIABLES (optional, no commit needed):
-#   All inputs can be overridden by repository variables. Set these in your repository
+#   These inputs can be overridden by repository variables. Set these in your repository
 #   settings under Settings → Secrets and variables → Actions → Variables tab.
-#
-#   QUALITY_CHECK
-#     Overrides quality_check input if set.
 #
 #   GIT_USER_NAME
 #     Overrides git_user_name input if set.
@@ -89,7 +86,6 @@ jobs:
     runs-on: ubuntu-latest
 
     outputs:
-      quality_check: ${{ steps.cfg.outputs.quality_check }}
       git_user_name: ${{ steps.cfg.outputs.git_user_name }}
       git_user_email: ${{ steps.cfg.outputs.git_user_email }}
       artefacts: ${{ steps.cfg.outputs.artefacts }}
@@ -99,20 +95,18 @@ jobs:
         id: cfg
         run: |+
           # Check repository variables, fall back to inputs
-          QUALITY_CHECK="${{ vars.QUALITY_CHECK || inputs.quality_check }}"
           GIT_USER_NAME="${{ vars.GIT_USER_NAME || inputs.git_user_name }}"
           GIT_USER_EMAIL="${{ vars.GIT_USER_EMAIL || inputs.git_user_email }}"
           ARTEFACTS='${{ inputs.artefacts }}'
 
           # Apply configuration
-          echo "quality_check=${QUALITY_CHECK}" >> "$GITHUB_OUTPUT"
           echo "git_user_name=${GIT_USER_NAME}" >> "$GITHUB_OUTPUT"
           echo "git_user_email=${GIT_USER_EMAIL}" >> "$GITHUB_OUTPUT"
           echo "artefacts=${ARTEFACTS}" >> "$GITHUB_OUTPUT"
 
       - name: Display Configuration
         run: |+
-          printf "Quality Check: %s\n" "${{ steps.cfg.outputs.quality_check }}"
+          printf "Quality Check: %s\n" "${{ inputs.quality_check }}"
           printf "Git User: %s <%s>\n" "${{ steps.cfg.outputs.git_user_name }}" "${{ steps.cfg.outputs.git_user_email }}"
           printf "Artefacts: %s\n" '${{ steps.cfg.outputs.artefacts }}'
 

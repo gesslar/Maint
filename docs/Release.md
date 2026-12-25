@@ -79,7 +79,7 @@ falls back to the token, which covers a package's first publish.
 
 ## Repository variable overrides
 
-`PACKAGE_MANAGER`, `QUALITY_CHECK`, `GIT_USER_NAME`, `GIT_USER_EMAIL`.
+`PACKAGE_MANAGER`, `GIT_USER_NAME`, `GIT_USER_EMAIL`.
 
 ## Choosing a Release workflow
 

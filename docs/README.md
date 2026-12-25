@@ -87,7 +87,7 @@ A few patterns recur, so they're explained once here and referenced from the pag
 - **Repository variable overrides.** Almost every input can be overridden by a repository
   variable of the same name in UPPERCASE, without editing your caller workflow. Set them
   under **Settings → Secrets and variables → Actions → Variables**. For example,
-  `PACKAGE_MANAGER`, `QUALITY_CHECK`, `GIT_USER_NAME`. The rule is "repo variable wins,
+  `PACKAGE_MANAGER`, `GIT_USER_NAME`. The rule is "repo variable wins,
   otherwise the input value."
 
 - **Package-manager auto-detection.** Workflows that install dependencies default to
