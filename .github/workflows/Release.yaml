@@ -20,14 +20,11 @@
 #     Git user email for creating tags and commits.
 #
 # REPOSITORY VARIABLES (optional, no commit needed):
-#   All inputs can be overridden by repository variables. Set these in your repository
+#   These inputs can be overridden by repository variables. Set these in your repository
 #   settings under Settings → Secrets and variables → Actions → Variables tab.
 #
 #   PACKAGE_MANAGER
 #     Overrides package_manager input if set.
-#
-#   QUALITY_CHECK
-#     Overrides quality_check input if set.
 #
 #   GIT_USER_NAME
 #     Overrides git_user_name input if set.
@@ -100,7 +97,6 @@ jobs:
       contents: read
 
     outputs:
-      quality_check: ${{ steps.cfg_main.outputs.quality_check }}
       git_user_name: ${{ steps.cfg_main.outputs.git_user_name }}
       git_user_email: ${{ steps.cfg_main.outputs.git_user_email }}
       package_manager: ${{ steps.cfg_pm.outputs.package_manager }}
@@ -114,13 +110,11 @@ jobs:
         id: cfg_main
         run: |+
           # Check repository variables, fall back to inputs
-          QUALITY_CHECK="${{ vars.QUALITY_CHECK || inputs.quality_check }}"
           PACKAGE_MANAGER="${{ vars.PACKAGE_MANAGER || inputs.package_manager }}"
           GIT_USER_NAME="${{ vars.GIT_USER_NAME || inputs.git_user_name }}"
           GIT_USER_EMAIL="${{ vars.GIT_USER_EMAIL || inputs.git_user_email }}"
 
           # Apply configuration
-          echo "quality_check=${QUALITY_CHECK}" >> "$GITHUB_OUTPUT"
           echo "git_user_name=${GIT_USER_NAME}" >> "$GITHUB_OUTPUT"
           echo "git_user_email=${GIT_USER_EMAIL}" >> "$GITHUB_OUTPUT"
           echo "package_manager=${PACKAGE_MANAGER}" >> "$GITHUB_OUTPUT"

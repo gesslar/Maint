@@ -91,4 +91,4 @@ jobs:
 
 ## Repository variable overrides
 
-`QUALITY_CHECK`, `GIT_USER_NAME`, `GIT_USER_EMAIL`.
+`GIT_USER_NAME`, `GIT_USER_EMAIL`.
