@@ -52,6 +52,11 @@ present, npm tries the OIDC exchange first and falls back to the token. That cov
 package's first publish, which happens before a trusted publisher can be registered
 for it. With neither, the publish job fails and says so.
 
+The run's summary page says which way each release was published. When a release
+falls back to the token, or fails because npm turned the Trusted Publishing request
+down, the summary shows npm's reason and links to the package's access page with the
+repository and workflow filename to register.
+
 ## How it publishes
 
 Two jobs run:
