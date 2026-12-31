@@ -42,6 +42,17 @@ jobs:
 | Input | Default | Description |
 | --- | --- | --- |
 | `docs_directory` | `docs` | Path to the Starlight project, relative to repo root. |
+| `rsync_exclude` | _(none)_ | rsync exclude patterns, one per line. A matching path is neither uploaded nor deleted on the server. |
+
+Use `rsync_exclude` for a file the server writes for itself, such as a cron job's output,
+which `--delete` would otherwise remove on every deploy:
+
+```yaml
+    with:
+      rsync_exclude: /data/counts.json
+```
+
+A leading `/` anchors the pattern to the top of the deployed site.
 
 ## Secrets
 
