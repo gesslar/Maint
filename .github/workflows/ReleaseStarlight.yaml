@@ -8,6 +8,11 @@
 #   docs_directory (string, default: "docs")
 #     Path to the Starlight project directory, relative to the repository root.
 #
+#   rsync_exclude (string, default: "")
+#     rsync exclude patterns, one per line. A matching path is neither uploaded
+#     nor deleted on the server, so this is how a file the server writes for
+#     itself (a cron job's output, say) survives a deploy.
+#
 # REPOSITORY VARIABLES (optional, no commit needed):
 #   DOCS_DIRECTORY
 #     Overrides docs_directory input if set.
@@ -46,6 +51,10 @@ on:
         description: "Path to the Starlight project directory relative to repo root"
         type: string
         default: "docs"
+      rsync_exclude:
+        description: "rsync exclude patterns, one per line; matching paths are neither uploaded nor deleted"
+        type: string
+        default: ""
     secrets:
       SSH_PRIVATE_KEY:
         required: true
@@ -150,5 +159,14 @@ jobs:
           SFTP_SERVER: ${{ secrets.SFTP_SERVER }}
           SFTP_USERNAME: ${{ secrets.SFTP_USERNAME }}
           SFTP_TARGET_DIR: ${{ secrets.SFTP_TARGET_DIR }}
+          RSYNC_EXCLUDE: ${{ inputs.rsync_exclude }}
         run: |
-          rsync -avz --delete -e "ssh" "${{ env.DOCS_DIR }}/dist/" "$SFTP_USERNAME@$SFTP_SERVER:$SFTP_TARGET_DIR"
+          EXCLUDES=()
+
+          while IFS= read -r pattern; do
+            if [[ -n "$pattern" ]]; then
+              EXCLUDES+=(--exclude "$pattern")
+            fi
+          done <<< "$RSYNC_EXCLUDE"
+
+          rsync -avz --delete "${EXCLUDES[@]}" -e "ssh" "${{ env.DOCS_DIR }}/dist/" "$SFTP_USERNAME@$SFTP_SERVER:$SFTP_TARGET_DIR"
