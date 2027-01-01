@@ -11,6 +11,10 @@
 # pull request from there. Microsoft's checks and a moderator merge it later;
 # this workflow does not wait for that.
 #
+# Before komac runs, the token is checked (komac's own errors for a token
+# that can't push say little) and the fork is brought up to date with
+# upstream, which komac needs and does not do. A dry run does both too.
+#
 # A version that is already in winget-pkgs is skipped, so re-running for a
 # release does nothing. While a pull request for the version is still open,
 # komac stops with an error that links to it.
@@ -31,7 +35,8 @@
 #     The version to record in winget.
 #
 #   dry_run (boolean, default: false)
-#     Build the manifest and print it; push nothing and open no pull request.
+#     Build the manifest and print it; open no pull request. The fork is
+#     still brought up to date.
 #
 #   komac_version (string, default: "2.17.2")
 #     The komac release to run.
@@ -163,12 +168,16 @@ jobs:
       # reads; and for a token that can't push, komac's own error says little
       # ("Ref cannot be created"). So look at the token before komac runs.
       #
-      # The last check is about GitHub's rule for workflow files: komac creates
-      # its branch in the fork at upstream's newest commit, and a token without
-      # the workflow scope may only create a branch whose workflow files already
-      # exist, unchanged, on another branch of the fork. It compares the fork's
-      # default branch only, so it warns and lets komac try.
-      - name: Check the token
+      # Then bring the fork up to date. komac creates its branch in the fork at
+      # upstream's newest commit and does not sync the fork itself. GitHub lets
+      # a token without the workflow scope create a branch only if its workflow
+      # files already exist, unchanged, on another branch of the fork; upstream
+      # edits its workflows now and then, so a fork left alone ends up refusing
+      # the branch. A sync that fails is a warning, and komac still tries.
+      #
+      # The last check compares the workflow files of the two default branches,
+      # to say so beforehand when that rule is about to bite.
+      - name: Check the token and sync the fork
         id: token
         if: steps.check.outputs.published != 'true'
         env:
@@ -209,6 +218,17 @@ jobs:
             fail "WINGET_TOKEN (owner: $LOGIN) has these scopes: ${SCOPES:-none}. It needs public_repo, to push to $LOGIN/winget-pkgs and open the pull request."
           fi
 
+          FORK="$LOGIN/winget-pkgs"
+          if BRANCH=$(gh api "repos/$FORK" --jq .default_branch 2>/dev/null); then
+            if OUT=$(gh api -X POST "repos/$FORK/merge-upstream" -f branch="$BRANCH" --jq .message 2>&1); then
+              echo "Fork $FORK: $OUT"
+            else
+              echo "::warning title=Fork not synced::Could not bring $FORK up to date with microsoft/winget-pkgs: $OUT"
+            fi
+          else
+            echo "$FORK does not exist yet; komac creates it."
+          fi
+
           workflows() {
             gh api "repos/$1/contents/.github" \
               --jq '.[] | select(.name == "workflows") | .sha' 2>/dev/null || true
@@ -216,9 +236,9 @@ jobs:
 
           if ! has workflow; then
             UPSTREAM=$(workflows microsoft/winget-pkgs)
-            FORK=$(workflows "$LOGIN/winget-pkgs")
-            if [[ -n "$FORK" && "$FORK" != "$UPSTREAM" ]]; then
-              HINT="The workflow files in $LOGIN/winget-pkgs differ from those in microsoft/winget-pkgs, and WINGET_TOKEN has no workflow scope, so GitHub may refuse the branch komac creates. Sync the fork (https://github.com/$LOGIN/winget-pkgs, Sync fork), or add the workflow scope to the token."
+            MINE=$(workflows "$FORK")
+            if [[ -n "$MINE" && "$MINE" != "$UPSTREAM" ]]; then
+              HINT="The workflow files in $FORK differ from those in microsoft/winget-pkgs, and WINGET_TOKEN has no workflow scope, so GitHub may refuse the branch komac creates. Sync the fork by hand (https://github.com/$FORK, Sync fork), or add the workflow scope to the token."
               echo "::warning title=Fork is behind::$HINT"
               echo "hint=$HINT" >> "$GITHUB_OUTPUT"
             fi
@@ -266,8 +286,20 @@ jobs:
             MODE=--dry-run
           fi
 
+          # GitHub has refused the branch for a submit that started seconds
+          # after a large sync of the fork, and accepted the same submit a few
+          # minutes later. komac has created nothing when that happens, so it
+          # is safe to try again.
           RC=0
-          komac "${ARGS[@]}" "$MODE" 2>&1 | tee "$LOG" || RC=$?
+          for ATTEMPT in 1 2 3; do
+            RC=0
+            komac "${ARGS[@]}" "$MODE" 2>&1 | tee "$LOG" || RC=$?
+            if [[ "$RC" -eq 0 || "$ATTEMPT" -eq 3 ]] || ! grep -q 'Ref cannot be created' "$LOG"; then
+              break
+            fi
+            echo "::warning title=Branch refused::GitHub refused komac's branch (attempt $ATTEMPT of 3); trying again in 30 seconds."
+            sleep 30
+          done
 
           # komac names the pull request as a link when it writes to a
           # terminal and as "microsoft/winget-pkgs#<number>" otherwise. When

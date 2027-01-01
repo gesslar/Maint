@@ -16,14 +16,19 @@ that pull request.
    installers. Stops if none match.
 2. Checks whether winget-pkgs already has this version of the package. If it does, the run ends
    there with a notice, so re-running for a release does nothing.
-3. Downloads the pinned komac release (`komac_version`) and checks the file against that
+3. Checks the token: that GitHub accepts it, that it is a classic token, and that it has the
+   `public_repo` scope. komac's own error for a token that can't push is only "Ref cannot be
+   created", and a dry run passes with any token, so this names the problem first.
+4. Brings the token owner's fork of winget-pkgs up to date with upstream (see
+   [The fork](#the-fork)).
+5. Downloads the pinned komac release (`komac_version`) and checks the file against that
    release's checksums.
-4. Runs `komac update`. komac downloads the installers, reads what it can from them (type,
+6. Runs `komac update`. komac downloads the installers, reads what it can from them (type,
    architecture, SHA-256), and copies the rest of the manifest from the package's newest published
    version. The release page becomes the manifest's `ReleaseNotesUrl`.
-5. komac pushes the manifest to a new branch of the token owner's fork of winget-pkgs and opens
+7. komac pushes the manifest to a new branch of the token owner's fork of winget-pkgs and opens
    the pull request against microsoft/winget-pkgs.
-6. Writes the run's summary: a link to the new pull request, or what happened instead (the
+8. Writes the run's summary: a link to the new pull request, or what happened instead (the
    version was already there, the run was a dry run, or komac failed, with the end of its output).
    A dry run that fails gets the same failure summary.
 
@@ -33,8 +38,25 @@ up in `winget` some time after that. The workflow does not wait for either.
 While a pull request for the same version is still open, komac stops with an error that links to
 it.
 
-With `dry_run: true` it builds the manifest, pushes nothing and opens no pull request. The run's
-summary holds the manifest, folded under "Manifest".
+With `dry_run: true` it builds the manifest and opens no pull request. The run's summary holds the
+manifest, folded under "Manifest". The token is still checked and the fork is still brought up to
+date.
+
+## The fork
+
+komac creates its branch in the fork at upstream's newest commit, and does not sync the fork first.
+GitHub lets a token without the `workflow` scope create a branch only if the branch's workflow
+files already exist, unchanged, on another branch of the same repository. winget-pkgs edits its
+workflows now and then, so a fork that is left alone ends up refusing komac's branch, with "Ref
+cannot be created".
+
+The workflow therefore syncs the fork's default branch with upstream before komac runs. If GitHub
+refuses the sync, the run warns and komac still tries. If komac's branch is then refused, it is
+tried twice more, 30 seconds apart: a submit started seconds after a large sync has been refused
+and then accepted a few minutes later.
+
+If the run warns that the fork's workflow files differ from upstream's, sync the fork by hand
+(**Sync fork** on its GitHub page) and run it again, or add the `workflow` scope to the token.
 
 ## Requirements
 
