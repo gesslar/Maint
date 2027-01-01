@@ -146,6 +146,11 @@ jobs:
           if OUT=$(gh api "repos/microsoft/winget-pkgs/contents/$DIR" --silent 2>&1); then
             echo "::notice title=Already in winget::$PACKAGE $VERSION is already in microsoft/winget-pkgs; nothing to submit."
             echo "published=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "### \`$PACKAGE\` $VERSION is already in winget"
+              echo
+              echo "microsoft/winget-pkgs has [this version](https://github.com/microsoft/winget-pkgs/tree/master/$DIR), so nothing was submitted."
+            } >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$OUT" == *"HTTP 404"* ]]; then
             echo "$PACKAGE $VERSION is not in microsoft/winget-pkgs yet."
             echo "published=false" >> "$GITHUB_OUTPUT"
@@ -189,13 +194,73 @@ jobs:
           ARGS=(update "$PACKAGE" --version "$VERSION" --urls "${URL_LIST[@]}"
             --release-notes-url "$NOTES")
 
+          LOG="$RUNNER_TEMP/komac.log"
+          MODE=--submit
           if [[ "$DRY" == "true" ]]; then
-            komac "${ARGS[@]}" --dry-run
-            echo "::notice title=Dry run::Built the manifest for $PACKAGE $VERSION; nothing was submitted."
-            exit 0
+            MODE=--dry-run
           fi
 
-          komac "${ARGS[@]}" --submit | tee "$RUNNER_TEMP/komac.log"
-          PR=$(grep -oE 'https://github\.com/microsoft/winget-pkgs/pull/[0-9]+' \
-            "$RUNNER_TEMP/komac.log" | tail -1 || true)
-          echo "::notice title=Submitted to winget::$PACKAGE $VERSION: ${PR:-pull request opened; see the log for its link}"
+          RC=0
+          komac "${ARGS[@]}" "$MODE" 2>&1 | tee "$LOG" || RC=$?
+
+          # komac names the pull request as a link when it writes to a
+          # terminal and as "microsoft/winget-pkgs#<number>" otherwise. When
+          # it stops because one is already open, it prints that one's link.
+          PR=$(grep -oE 'https://github\.com/microsoft/winget-pkgs/pull/[0-9]+' "$LOG" | tail -1 || true)
+          if [[ -z "$PR" ]]; then
+            NUMBER=$(grep -oE 'microsoft/winget-pkgs#[0-9]+' "$LOG" | tail -1 | cut -d'#' -f2 || true)
+            if [[ -n "$NUMBER" ]]; then
+              PR="https://github.com/microsoft/winget-pkgs/pull/$NUMBER"
+            fi
+          fi
+
+          if [[ "$RC" -eq 0 && "$DRY" == "true" ]]; then
+            echo "::notice title=Dry run::Built the manifest for $PACKAGE $VERSION; nothing was submitted."
+          elif [[ "$RC" -eq 0 ]]; then
+            echo "::notice title=Submitted to winget::$PACKAGE $VERSION: ${PR:-pull request opened; see the log for its link}"
+          fi
+
+          # The log without colour codes, for the summary's code blocks.
+          plain() {
+            sed -E 's/\x1b\[[0-9;]*m//g' "$@"
+          }
+
+          {
+            if [[ "$RC" -ne 0 ]]; then
+              if [[ "$DRY" == "true" ]]; then
+                echo "### ❌ Dry run: no manifest was built for \`$PACKAGE\` $VERSION"
+              else
+                echo "### ❌ \`$PACKAGE\` $VERSION was not submitted to winget"
+              fi
+              echo
+              if [[ -n "$PR" ]]; then
+                echo "komac stopped and named this pull request, which may already cover the version: [$PR]($PR)"
+                echo
+              fi
+              echo "komac reported:"
+              echo
+              echo '```'
+              tail -n 20 "$LOG" | plain
+              echo '```'
+            elif [[ "$DRY" == "true" ]]; then
+              echo "### Dry run: \`$PACKAGE\` $VERSION was not submitted to winget"
+              echo
+              echo "The manifest komac would submit:"
+              echo
+              echo '```yaml'
+              plain "$LOG"
+              echo '```'
+            else
+              echo "### ✅ Submitted \`$PACKAGE\` $VERSION to winget"
+              echo
+              if [[ -n "$PR" ]]; then
+                echo "Pull request: [$PR]($PR)"
+              else
+                echo "komac opened the pull request but its link could not be read from the log. See the log of this step."
+              fi
+              echo
+              echo "Microsoft's checks and a moderator merge it; the version shows up in winget after that."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          exit "$RC"

@@ -22,7 +22,10 @@ that pull request.
    architecture, SHA-256), and copies the rest of the manifest from the package's newest published
    version. The release page becomes the manifest's `ReleaseNotesUrl`.
 5. komac pushes the manifest to a new branch of the token owner's fork of winget-pkgs and opens
-   the pull request against microsoft/winget-pkgs. The run's notice links to it.
+   the pull request against microsoft/winget-pkgs.
+6. Writes the run's summary: a link to the new pull request, or what happened instead (the
+   version was already there, the run was a dry run, or komac failed, with the end of its output).
+   A dry run that fails gets the same failure summary.
 
 Microsoft's automated checks and a moderator then merge the pull request, and the new version shows
 up in `winget` some time after that. The workflow does not wait for either.
@@ -30,8 +33,8 @@ up in `winget` some time after that. The workflow does not wait for either.
 While a pull request for the same version is still open, komac stops with an error that links to
 it.
 
-With `dry_run: true` it builds the manifest and prints it, pushes nothing and opens no pull
-request.
+With `dry_run: true` it builds the manifest and shows it in the run's summary, pushes nothing and
+opens no pull request.
 
 ## Requirements
 
