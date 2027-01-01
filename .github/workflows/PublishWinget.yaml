@@ -245,11 +245,16 @@ jobs:
             elif [[ "$DRY" == "true" ]]; then
               echo "### Dry run: \`$PACKAGE\` $VERSION was not submitted to winget"
               echo
-              echo "The manifest komac would submit:"
+              echo "komac built the manifest without errors."
+              echo
+              echo "<details>"
+              echo "<summary>Manifest</summary>"
               echo
               echo '```yaml'
               plain "$LOG"
               echo '```'
+              echo
+              echo "</details>"
             else
               echo "### ✅ Submitted \`$PACKAGE\` $VERSION to winget"
               echo
