@@ -159,6 +159,71 @@ jobs:
             exit 1
           fi
 
+      # A dry run passes with any token that GitHub accepts, because it only
+      # reads; and for a token that can't push, komac's own error says little
+      # ("Ref cannot be created"). So look at the token before komac runs.
+      #
+      # The last check is about GitHub's rule for workflow files: komac creates
+      # its branch in the fork at upstream's newest commit, and a token without
+      # the workflow scope may only create a branch whose workflow files already
+      # exist, unchanged, on another branch of the fork. It compares the fork's
+      # default branch only, so it warns and lets komac try.
+      - name: Check the token
+        id: token
+        if: steps.check.outputs.published != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          fail() {
+            echo "::error title=WINGET_TOKEN::$1"
+            {
+              echo "### ❌ \`WINGET_TOKEN\` can't submit to winget"
+              echo
+              echo "$1"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+          if [[ -z "$GH_TOKEN" ]]; then
+            fail "The WINGET_TOKEN secret is empty or was not passed to this workflow."
+          fi
+          if [[ "$GH_TOKEN" == github_pat_* ]]; then
+            fail "WINGET_TOKEN is a fine-grained token, which can't open a pull request on microsoft/winget-pkgs. Use a classic token with the public_repo scope."
+          fi
+
+          RESPONSE=$(gh api --include user 2>&1) \
+            || fail "GitHub did not accept WINGET_TOKEN; it may have expired or been revoked."
+          SCOPES=$(printf '%s\n' "$RESPONSE" | tr -d '\r' \
+            | grep -i '^x-oauth-scopes:' | cut -d: -f2- | tr -d ' ' || true)
+          LOGIN=$(gh api user --jq .login)
+          echo "Token owner: $LOGIN"
+          echo "Token scopes: ${SCOPES:-none}"
+
+          has() {
+            [[ ",$SCOPES," == *",$1,"* ]]
+          }
+
+          if ! has public_repo && ! has repo; then
+            fail "WINGET_TOKEN (owner: $LOGIN) has these scopes: ${SCOPES:-none}. It needs public_repo, to push to $LOGIN/winget-pkgs and open the pull request."
+          fi
+
+          workflows() {
+            gh api "repos/$1/contents/.github" \
+              --jq '.[] | select(.name == "workflows") | .sha' 2>/dev/null || true
+          }
+
+          if ! has workflow; then
+            UPSTREAM=$(workflows microsoft/winget-pkgs)
+            FORK=$(workflows "$LOGIN/winget-pkgs")
+            if [[ -n "$FORK" && "$FORK" != "$UPSTREAM" ]]; then
+              HINT="The workflow files in $LOGIN/winget-pkgs differ from those in microsoft/winget-pkgs, and WINGET_TOKEN has no workflow scope, so GitHub may refuse the branch komac creates. Sync the fork (https://github.com/$LOGIN/winget-pkgs, Sync fork), or add the workflow scope to the token."
+              echo "::warning title=Fork is behind::$HINT"
+              echo "hint=$HINT" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
       # The checksum file comes from the same release as the binary, so this
       # catches a damaged download, and nothing more.
       - name: Install komac
@@ -188,6 +253,7 @@ jobs:
           URLS: ${{ steps.release.outputs.urls }}
           NOTES: ${{ steps.release.outputs.notes }}
           DRY: ${{ inputs.dry_run }}
+          HINT: ${{ steps.token.outputs.hint }}
         run: |
           set -euo pipefail
           read -r -a URL_LIST <<< "$URLS"
@@ -235,6 +301,10 @@ jobs:
               echo
               if [[ -n "$PR" ]]; then
                 echo "komac stopped and named this pull request, which may already cover the version: [$PR]($PR)"
+                echo
+              fi
+              if [[ -n "$HINT" ]] && grep -qiE 'ref cannot be created|CreateRef' "$LOG"; then
+                echo "$HINT"
                 echo
               fi
               echo "komac reported:"
