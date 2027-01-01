@@ -195,24 +195,13 @@ jobs:
             --release-notes-url "$NOTES")
 
           LOG="$RUNNER_TEMP/komac.log"
-
+          MODE=--submit
           if [[ "$DRY" == "true" ]]; then
-            komac "${ARGS[@]}" --dry-run | tee "$LOG"
-            echo "::notice title=Dry run::Built the manifest for $PACKAGE $VERSION; nothing was submitted."
-            {
-              echo "### Dry run: \`$PACKAGE\` $VERSION was not submitted to winget"
-              echo
-              echo "The manifest komac would submit:"
-              echo
-              echo '```yaml'
-              cat "$LOG"
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            MODE=--dry-run
           fi
 
           RC=0
-          komac "${ARGS[@]}" --submit 2>&1 | tee "$LOG" || RC=$?
+          komac "${ARGS[@]}" "$MODE" 2>&1 | tee "$LOG" || RC=$?
 
           # komac names the pull request as a link when it writes to a
           # terminal and as "microsoft/winget-pkgs#<number>" otherwise. When
@@ -225,12 +214,43 @@ jobs:
             fi
           fi
 
-          if [[ "$RC" -eq 0 ]]; then
+          if [[ "$RC" -eq 0 && "$DRY" == "true" ]]; then
+            echo "::notice title=Dry run::Built the manifest for $PACKAGE $VERSION; nothing was submitted."
+          elif [[ "$RC" -eq 0 ]]; then
             echo "::notice title=Submitted to winget::$PACKAGE $VERSION: ${PR:-pull request opened; see the log for its link}"
           fi
 
+          # The log without colour codes, for the summary's code blocks.
+          plain() {
+            sed -E 's/\x1b\[[0-9;]*m//g' "$@"
+          }
+
           {
-            if [[ "$RC" -eq 0 ]]; then
+            if [[ "$RC" -ne 0 ]]; then
+              if [[ "$DRY" == "true" ]]; then
+                echo "### ❌ Dry run: no manifest was built for \`$PACKAGE\` $VERSION"
+              else
+                echo "### ❌ \`$PACKAGE\` $VERSION was not submitted to winget"
+              fi
+              echo
+              if [[ -n "$PR" ]]; then
+                echo "komac stopped and named this pull request, which may already cover the version: [$PR]($PR)"
+                echo
+              fi
+              echo "komac reported:"
+              echo
+              echo '```'
+              tail -n 20 "$LOG" | plain
+              echo '```'
+            elif [[ "$DRY" == "true" ]]; then
+              echo "### Dry run: \`$PACKAGE\` $VERSION was not submitted to winget"
+              echo
+              echo "The manifest komac would submit:"
+              echo
+              echo '```yaml'
+              plain "$LOG"
+              echo '```'
+            else
               echo "### ✅ Submitted \`$PACKAGE\` $VERSION to winget"
               echo
               if [[ -n "$PR" ]]; then
@@ -240,14 +260,6 @@ jobs:
               fi
               echo
               echo "Microsoft's checks and a moderator merge it; the version shows up in winget after that."
-            else
-              echo "### ❌ \`$PACKAGE\` $VERSION was not submitted to winget"
-              echo
-              if [[ -n "$PR" ]]; then
-                echo "komac stopped and named this pull request, which may already cover the version: [$PR]($PR)"
-              else
-                echo "komac failed. See the log of this step."
-              fi
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 

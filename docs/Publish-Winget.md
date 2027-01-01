@@ -24,7 +24,8 @@ that pull request.
 5. komac pushes the manifest to a new branch of the token owner's fork of winget-pkgs and opens
    the pull request against microsoft/winget-pkgs.
 6. Writes the run's summary: a link to the new pull request, or what happened instead (the
-   version was already there, the run was a dry run, or komac failed).
+   version was already there, the run was a dry run, or komac failed, with the end of its output).
+   A dry run that fails gets the same failure summary.
 
 Microsoft's automated checks and a moderator then merge the pull request, and the new version shows
 up in `winget` some time after that. The workflow does not wait for either.
