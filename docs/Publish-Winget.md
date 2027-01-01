@@ -33,8 +33,8 @@ up in `winget` some time after that. The workflow does not wait for either.
 While a pull request for the same version is still open, komac stops with an error that links to
 it.
 
-With `dry_run: true` it builds the manifest and shows it in the run's summary, pushes nothing and
-opens no pull request.
+With `dry_run: true` it builds the manifest, pushes nothing and opens no pull request. The run's
+summary holds the manifest, folded under "Manifest".
 
 ## Requirements
 
