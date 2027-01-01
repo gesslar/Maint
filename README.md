@@ -51,6 +51,7 @@ and repository-variable overrides.
 - [Publish RPM](docs/Publish-Rpm.md) — add a release's `.rpm` files to a signed, self-hosted dnf repo
 - [Publish Deb](docs/Publish-Deb.md) — add a release's `.deb` files to a signed, self-hosted APT repo
 - [Publish Flatpak](docs/Publish-Flatpak.md) — add a release's `.flatpak` bundles to a signed, self-hosted Flatpak repo
+- [Publish Winget](docs/Publish-Winget.md) — open the pull request that adds a release to winget
 
 ## Signing key
 

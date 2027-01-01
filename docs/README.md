@@ -72,6 +72,7 @@ runs the whole reusable pipeline.
 | [Publish RPM](Publish-Rpm.md) | Adds a release's **`.rpm`** files to a signed, self-hosted dnf repository via rsync/SSH |
 | [Publish Deb](Publish-Deb.md) | Adds a release's **`.deb`** files to a signed, self-hosted APT repository via rsync/SSH |
 | [Publish Flatpak](Publish-Flatpak.md) | Adds a release's **`.flatpak`** bundles to a signed, self-hosted Flatpak repository via rsync/SSH |
+| [Publish Winget](Publish-Winget.md) | Opens the pull request that adds a release to **winget** (microsoft/winget-pkgs) |
 
 ## Conventions shared across these workflows
 

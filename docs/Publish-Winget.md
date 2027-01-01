@@ -1,0 +1,84 @@
+# Publish Winget
+
+Opens the pull request that adds one of your **GitHub Releases** to **winget**, the Windows
+Package Manager's community repository
+([microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs)), using
+[komac](https://github.com/russellbanks/Komac). Meant to run after a release is published, or by
+hand to submit an existing release.
+
+winget does not follow GitHub Releases or the Microsoft Store by itself: each version of a package
+is a set of manifest files that someone adds to winget-pkgs by pull request. This workflow opens
+that pull request.
+
+## What it does
+
+1. Lists the release's assets and keeps those matching `pattern` (default `*.exe`) as the
+   installers. Stops if none match.
+2. Checks whether winget-pkgs already has this version of the package. If it does, the run ends
+   there with a notice, so re-running for a release does nothing.
+3. Downloads the pinned komac release (`komac_version`) and checks the file against that
+   release's checksums.
+4. Runs `komac update`. komac downloads the installers, reads what it can from them (type,
+   architecture, SHA-256), and copies the rest of the manifest from the package's newest published
+   version. The release page becomes the manifest's `ReleaseNotesUrl`.
+5. komac pushes the manifest to a new branch of the token owner's fork of winget-pkgs and opens
+   the pull request against microsoft/winget-pkgs. The run's notice links to it.
+
+Microsoft's automated checks and a moderator then merge the pull request, and the new version shows
+up in `winget` some time after that. The workflow does not wait for either.
+
+While a pull request for the same version is still open, komac stops with an error that links to
+it.
+
+With `dry_run: true` it builds the manifest and prints it, pushes nothing and opens no pull
+request.
+
+## Requirements
+
+- The package is already in winget-pkgs. A first version is reviewed differently and is submitted
+  by hand (`komac new`).
+- The release's Windows installers are attached to the GitHub Release.
+- The token's owner has a fork of microsoft/winget-pkgs, named `winget-pkgs`.
+
+## Simplest example
+
+```yaml
+# .github/workflows/Winget.yaml
+name: Winget
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        type: string
+        required: true
+
+jobs:
+  winget:
+    uses: gesslar/Maint/.github/workflows/PublishWinget.yaml@main
+    with:
+      tag: ${{ inputs.tag }}
+      package: gesslar.mdv
+    secrets:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+```
+
+Make it `workflow_call` as well and call it from your release workflow to submit every release
+automatically.
+
+## Inputs
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `tag` | (required) | Release tag in the calling repository to submit. |
+| `package` | (required) | The package's identifier in winget-pkgs, e.g. `gesslar.mdv`. Its case must match the folder names there. |
+| `pattern` | `*.exe` | Glob of the release assets that are Windows installers. Each match becomes an installer in the manifest. |
+| `version` | the tag without a leading `v` | The version to record in winget. |
+| `dry_run` | `false` | Build the manifest and print it; open no pull request. |
+| `komac_version` | `2.17.2` | The komac release to run. |
+
+## Secrets
+
+| Secret | Required | Description |
+| --- | --- | --- |
+| `WINGET_TOKEN` | ✅ | A classic personal access token with the `public_repo` scope. komac uses it to push to the owner's fork and to open the pull request. A fine-grained token can't open the pull request ([komac#310](https://github.com/russellbanks/Komac/issues/310)). |
