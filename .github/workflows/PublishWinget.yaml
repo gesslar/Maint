@@ -1,0 +1,201 @@
+# Publish Winget - Reusable Workflow
+#
+# Opens the pull request that adds one of the calling repository's GitHub
+# Releases to the Windows Package Manager's community repository
+# (microsoft/winget-pkgs), using komac. The package must already be in that
+# repository: its first version is submitted by hand.
+#
+# komac downloads the release's installers, reads what it can from them, and
+# takes the rest of the manifest from the package's newest published version.
+# It pushes the result to the token owner's fork of winget-pkgs and opens the
+# pull request from there. Microsoft's checks and a moderator merge it later;
+# this workflow does not wait for that.
+#
+# A version that is already in winget-pkgs is skipped, so re-running for a
+# release does nothing. While a pull request for the version is still open,
+# komac stops with an error that links to it.
+#
+# INPUTS:
+#   tag (string, required)
+#     Release tag in the calling repository to submit.
+#
+#   package (string, required)
+#     The package's identifier in winget-pkgs, e.g. "gesslar.mdv". Its case
+#     must match the folder names there.
+#
+#   pattern (string, default: "*.exe")
+#     Glob of the release assets that are Windows installers. Each match
+#     becomes an installer in the manifest.
+#
+#   version (string, default: the tag without a leading "v")
+#     The version to record in winget.
+#
+#   dry_run (boolean, default: false)
+#     Build the manifest and print it; push nothing and open no pull request.
+#
+#   komac_version (string, default: "2.17.2")
+#     The komac release to run.
+#
+# SECRETS (required):
+#   WINGET_TOKEN   A classic personal access token with the public_repo scope.
+#                  Its owner needs a fork of microsoft/winget-pkgs named
+#                  winget-pkgs. A fine-grained token can't open the pull
+#                  request (russellbanks/Komac#310).
+#
+# EXAMPLE USAGE:
+#   jobs:
+#     winget:
+#       uses: gesslar/Maint/.github/workflows/PublishWinget.yaml@main
+#       with:
+#         tag: v1.2.3
+#         package: gesslar.mdv
+#       secrets:
+#         WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+
+name: Publish Winget (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to submit"
+        type: string
+        required: true
+      package:
+        description: "The package's identifier in winget-pkgs"
+        type: string
+        required: true
+      pattern:
+        description: "Glob of the release assets that are Windows installers"
+        type: string
+        default: "*.exe"
+      version:
+        description: "Version to record in winget (default: the tag without a leading v)"
+        type: string
+        default: ""
+      dry_run:
+        description: "Build the manifest and print it; open no pull request"
+        type: boolean
+        default: false
+      komac_version:
+        description: "The komac release to run"
+        type: string
+        default: "2.17.2"
+    secrets:
+      WINGET_TOKEN:
+        required: true
+
+jobs:
+  PublishWinget:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    env:
+      TAG: ${{ inputs.tag }}
+      PACKAGE: ${{ inputs.package }}
+      PATTERN: ${{ inputs.pattern }}
+      REPO: ${{ github.repository }}
+
+    steps:
+      - name: Find the release's installers
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="${VERSION_INPUT:-${TAG#v}}"
+
+          URLS=()
+          while IFS=$'\t' read -r name url; do
+            # Unquoted on purpose: PATTERN is a glob.
+            if [[ "$name" == $PATTERN ]]; then
+              URLS+=("$url")
+            fi
+          done < <(gh release view "$TAG" --repo "$REPO" --json assets \
+            --jq '.assets[] | [.name, .url] | @tsv')
+
+          if [[ ${#URLS[@]} -eq 0 ]]; then
+            echo "::error::Release $TAG of $REPO has no asset matching '$PATTERN'."
+            exit 1
+          fi
+
+          echo "Version: $VERSION"
+          printf 'Installer: %s\n' "${URLS[@]}"
+          {
+            echo "version=$VERSION"
+            echo "urls=${URLS[*]}"
+            echo "notes=https://github.com/$REPO/releases/tag/$TAG"
+          } >> "$GITHUB_OUTPUT"
+
+      # winget-pkgs keeps each version in
+      # manifests/<first letter>/<Publisher>/<Package>/<version>. komac would
+      # otherwise open a pull request that changes a version already there.
+      - name: Check whether winget-pkgs has this version
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          LETTER=$(printf '%s' "${PACKAGE:0:1}" | tr '[:upper:]' '[:lower:]')
+          DIR="manifests/$LETTER/${PACKAGE//.//}/$VERSION"
+
+          if OUT=$(gh api "repos/microsoft/winget-pkgs/contents/$DIR" --silent 2>&1); then
+            echo "::notice title=Already in winget::$PACKAGE $VERSION is already in microsoft/winget-pkgs; nothing to submit."
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$OUT" == *"HTTP 404"* ]]; then
+            echo "$PACKAGE $VERSION is not in microsoft/winget-pkgs yet."
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Could not read microsoft/winget-pkgs: $OUT"
+            exit 1
+          fi
+
+      # The checksum file comes from the same release as the binary, so this
+      # catches a damaged download, and nothing more.
+      - name: Install komac
+        if: steps.check.outputs.published != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KOMAC_VERSION: ${{ inputs.komac_version }}
+        run: |
+          set -euo pipefail
+          FILE="komac-$KOMAC_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          mkdir -p "$RUNNER_TEMP/komac"
+          cd "$RUNNER_TEMP/komac"
+          gh release download "v$KOMAC_VERSION" --repo russellbanks/Komac \
+            --pattern "$FILE" --pattern SHA256SUMS
+          sha256sum --check --ignore-missing SHA256SUMS
+          tar -xzf "$FILE" komac
+          ./komac --version
+          echo "$RUNNER_TEMP/komac" >> "$GITHUB_PATH"
+
+      # komac reads the token from GITHUB_TOKEN. A dry run needs it too: komac
+      # reads the package's current manifest through GitHub's API.
+      - name: Submit to winget-pkgs
+        if: steps.check.outputs.published != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          VERSION: ${{ steps.release.outputs.version }}
+          URLS: ${{ steps.release.outputs.urls }}
+          NOTES: ${{ steps.release.outputs.notes }}
+          DRY: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          read -r -a URL_LIST <<< "$URLS"
+          ARGS=(update "$PACKAGE" --version "$VERSION" --urls "${URL_LIST[@]}"
+            --release-notes-url "$NOTES")
+
+          if [[ "$DRY" == "true" ]]; then
+            komac "${ARGS[@]}" --dry-run
+            echo "::notice title=Dry run::Built the manifest for $PACKAGE $VERSION; nothing was submitted."
+            exit 0
+          fi
+
+          komac "${ARGS[@]}" --submit | tee "$RUNNER_TEMP/komac.log"
+          PR=$(grep -oE 'https://github\.com/microsoft/winget-pkgs/pull/[0-9]+' \
+            "$RUNNER_TEMP/komac.log" | tail -1 || true)
+          echo "::notice title=Submitted to winget::$PACKAGE $VERSION: ${PR:-pull request opened; see the log for its link}"
